@@ -4158,6 +4158,12 @@ function ReceptionBilling() {
           invoice={manualPaymentInvoice}
           canPay={canCreateBill}
           onClose={() => setManualPaymentInvoice(null)}
+          onUpdated={async (fresh) => {
+            const mergedStatus = fresh?.paymentStatus || fresh?.PaymentStatus || fresh?.status || fresh?.Status || manualPaymentInvoice?.status || manualPaymentInvoice?.paymentStatus || 'Pending';
+            const next = { ...manualPaymentInvoice, ...fresh, status: mergedStatus, Status: mergedStatus, paymentStatus: mergedStatus, PaymentStatus: mergedStatus };
+            const saved = storeRecentServiceBill(next);
+            setRecentServiceBills(current => mergeRecentServiceBills(current, saved, [next]));
+          }}
           onSubmit={submitManualBillPayment}
         />
       )}

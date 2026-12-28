@@ -856,6 +856,433 @@ public sealed class HospitalCashfreeGatewayService
         return confirmed;
     }
 
+    public enum LinkRecoveryState
+    {
+        ActivePayable,
+        TerminatedOrExpiredUnpaid,
+        TerminationPending,
+        Paid,
+        PartiallyPaid,
+        HasPendingOrUncertainPayment,
+        Uncertain
+    }
+
+    public sealed record VerifiedPartialLinkPayment(
+        string GatewayOrderId,
+        string CfOrderId,
+        string GatewayPaymentId,
+        decimal Amount,
+        string Currency);
+
+    public sealed record LinkRecoveryInspection(
+        LinkRecoveryState State,
+        string GatewayLinkStatus,
+        decimal LinkAmountPaid,
+        System.Collections.Generic.IReadOnlyList<VerifiedPartialLinkPayment> VerifiedPayments,
+        string? BlockingAttemptStatus,
+        bool HasUnpaidAttemptsOnly,
+        string? ConflictMessage,
+        JsonElement? RawLink = null,
+        string? ObservedCfLinkId = null,
+        string? ObservedUrl = null,
+        DateTimeOffset? ObservedExpiry = null);
+
+    public async Task<LinkRecoveryInspection> InspectPaymentLinkRecoveryAsync(
+        int hospitalId,
+        string mode,
+        string linkId,
+        decimal expectedAmount,
+        int credentialId,
+        CancellationToken ct = default,
+        bool allowNotFoundLink = false,
+        string? expectedCfLinkId = null)
+    {
+        Amount(expectedAmount);
+        _ = Id(linkId);
+        _ = await ResolveAsync(hospitalId, mode, credentialId, false, ct);
+
+        JsonElement link;
+        try
+        {
+            link = await FetchPaymentLinkAsync(hospitalId, mode, linkId, credentialId, ct);
+        }
+        catch (CashfreeGatewayException ex) when (allowNotFoundLink && ex.HttpStatusCode == 404)
+        {
+            _logger?.LogInformation(
+                "Cashfree hosted payment link not found during recovery; treating as uncreated terminal state. HospitalId={HospitalId}, CredentialId={CredentialId}, Mode={Mode}, GatewayLinkId={GatewayLinkId}",
+                hospitalId, credentialId, mode, linkId);
+            return new LinkRecoveryInspection(
+                LinkRecoveryState.TerminatedOrExpiredUnpaid,
+                "NOT_FOUND",
+                0m,
+                Array.Empty<VerifiedPartialLinkPayment>(),
+                null,
+                true,
+                null,
+                null,
+                expectedCfLinkId,
+                null,
+                null);
+        }
+
+        var observedCfLinkId = OptionalScalarText(link, "cf_link_id");
+        var observedUrl = OptionalScalarText(link, "link_url");
+        DateTimeOffset? observedExpiry = DateTimeOffset.TryParse(
+            OptionalScalarText(link, "link_expiry_time"),
+            out var parsedExpiry)
+            ? parsedExpiry
+            : null;
+
+        if (!string.Equals(OptionalScalarText(link, "link_currency"), "INR", StringComparison.Ordinal) ||
+            !link.TryGetProperty("link_amount", out var linkAmtEl) ||
+            linkAmtEl.ValueKind != JsonValueKind.Number ||
+            !linkAmtEl.TryGetDecimal(out var remoteLinkAmount) ||
+            remoteLinkAmount != expectedAmount)
+        {
+            throw new InvalidOperationException("Gateway link currency or amount mismatch.");
+        }
+
+        if (!string.IsNullOrWhiteSpace(expectedCfLinkId) &&
+            !string.Equals(observedCfLinkId, expectedCfLinkId.Trim(), StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException("Gateway link identity mismatch.");
+        }
+
+        var linkStatus = NormalizeGatewayStatus(OptionalScalarText(link, "link_status")) ?? "UNKNOWN";
+        var linkAmountPaid = link.TryGetProperty("link_amount_paid", out var paidEl) &&
+                             paidEl.ValueKind == JsonValueKind.Number &&
+                             paidEl.TryGetDecimal(out var paidDec)
+            ? decimal.Round(paidDec, 2, MidpointRounding.AwayFromZero)
+            : 0m;
+
+        JsonElement orders = default;
+        try
+        {
+            orders = await FetchPaymentLinkOrdersAsync(hospitalId, mode, linkId, credentialId, ct);
+        }
+        catch (CashfreeGatewayException ex) when (ex.HttpStatusCode == 404 && linkAmountPaid == 0m)
+        {
+            using var emptyOrders = JsonDocument.Parse("[]");
+            orders = emptyOrders.RootElement.Clone();
+        }
+
+        var verifiedPayments = new System.Collections.Generic.List<VerifiedPartialLinkPayment>();
+        string? blockingAttemptStatus = null;
+        var hasUnverifiedPaidOrder = false;
+
+        foreach (var row in orders.EnumerateArray())
+        {
+            ct.ThrowIfCancellationRequested();
+            var orderId = Text(row, "order_id");
+            var rowCfOrderId = OptionalScalarText(row, "cf_order_id");
+            var remoteOrder = await FetchOrderAsync(hospitalId, mode, orderId, credentialId, ct, rowCfOrderId);
+            var orderStatus = NormalizeGatewayStatus(OptionalScalarText(remoteOrder, "order_status")) ?? "UNKNOWN";
+            var ordAmt = remoteOrder.TryGetProperty("order_amount", out var ordAmtEl) &&
+                         ordAmtEl.ValueKind == JsonValueKind.Number &&
+                         ordAmtEl.TryGetDecimal(out var ordAmtDec)
+                ? decimal.Round(ordAmtDec, 2, MidpointRounding.AwayFromZero)
+                : 0m;
+            var ordAmtPaid = remoteOrder.TryGetProperty("order_amount_paid", out var ordPaidEl) &&
+                             ordPaidEl.ValueKind == JsonValueKind.Number &&
+                             ordPaidEl.TryGetDecimal(out var ordPaidDec)
+                ? decimal.Round(ordPaidDec, 2, MidpointRounding.AwayFromZero)
+                : 0m;
+
+            var attempts = await FetchOrderPaymentsAsync(hospitalId, mode, orderId, credentialId, ct);
+            var orderHasVerifiedSuccess = false;
+            foreach (var attempt in attempts.EnumerateArray())
+            {
+                var payStatus = NormalizeGatewayStatus(OptionalScalarText(attempt, "payment_status")) ?? "UNKNOWN";
+                if (payStatus == "SUCCESS")
+                {
+                    var payId = OptionalScalarText(attempt, "cf_payment_id");
+                    var payCurrency = OptionalScalarText(attempt, "payment_currency");
+                    var payAmt = attempt.TryGetProperty("payment_amount", out var payAmtEl) &&
+                                 payAmtEl.ValueKind == JsonValueKind.Number &&
+                                 payAmtEl.TryGetDecimal(out var payAmtDec)
+                        ? decimal.Round(payAmtDec, 2, MidpointRounding.AwayFromZero)
+                        : 0m;
+
+                    if (string.IsNullOrWhiteSpace(payId) ||
+                        !string.Equals(payCurrency, "INR", StringComparison.Ordinal) ||
+                        payAmt <= 0m ||
+                        ordAmt <= 0m ||
+                        payAmt != ordAmt ||
+                        payAmt > expectedAmount ||
+                        orderHasVerifiedSuccess)
+                    {
+                        hasUnverifiedPaidOrder = true;
+                        blockingAttemptStatus ??= "SUCCESS_MISMATCH";
+                        continue;
+                    }
+
+                    if (!await VerifyCapturedOrderPaymentAsync(hospitalId, mode, orderId, payId, payAmt, credentialId, ct))
+                    {
+                        hasUnverifiedPaidOrder = true;
+                        blockingAttemptStatus ??= "SUCCESS_UNVERIFIED";
+                        continue;
+                    }
+
+                    orderHasVerifiedSuccess = true;
+                    verifiedPayments.Add(new VerifiedPartialLinkPayment(
+                        orderId,
+                        OptionalScalarText(remoteOrder, "cf_order_id") ?? rowCfOrderId ?? orderId,
+                        payId,
+                        payAmt,
+                        "INR"));
+                    continue;
+                }
+
+                if (!IsDefinitivelyUnpaidPaymentStatus(payStatus))
+                {
+                    blockingAttemptStatus ??= payStatus;
+                }
+            }
+
+            if ((orderStatus == "PAID" || ordAmtPaid > 0m) && !orderHasVerifiedSuccess)
+            {
+                hasUnverifiedPaidOrder = true;
+                blockingAttemptStatus ??= orderStatus;
+            }
+        }
+
+        var verifiedSum = decimal.Round(verifiedPayments.Sum(x => x.Amount), 2, MidpointRounding.AwayFromZero);
+        if (hasUnverifiedPaidOrder || verifiedSum > expectedAmount ||
+            (linkAmountPaid > 0m && verifiedSum == 0m) ||
+            (verifiedSum > 0m && linkAmountPaid > verifiedSum))
+        {
+            return new LinkRecoveryInspection(
+                LinkRecoveryState.Uncertain,
+                linkStatus,
+                linkAmountPaid,
+                verifiedPayments,
+                blockingAttemptStatus,
+                false,
+                "Cashfree payment link totals or order captures could not be uniquely matched; manual reconciliation required.",
+                link,
+                observedCfLinkId,
+                observedUrl,
+                observedExpiry);
+        }
+
+        if (verifiedPayments.Count > 0 && verifiedSum == expectedAmount)
+        {
+            return new LinkRecoveryInspection(
+                LinkRecoveryState.Paid,
+                linkStatus,
+                linkAmountPaid,
+                verifiedPayments,
+                null,
+                false,
+                null,
+                link,
+                observedCfLinkId,
+                observedUrl,
+                observedExpiry);
+        }
+
+        if (verifiedPayments.Count > 0 && verifiedSum < expectedAmount)
+        {
+            var conflictMsg = string.IsNullOrWhiteSpace(blockingAttemptStatus)
+                ? null
+                : $"Partial payment collected while another attempt has status {blockingAttemptStatus}.";
+            return new LinkRecoveryInspection(
+                LinkRecoveryState.PartiallyPaid,
+                linkStatus,
+                verifiedSum,
+                verifiedPayments,
+                blockingAttemptStatus,
+                string.IsNullOrWhiteSpace(blockingAttemptStatus),
+                conflictMsg,
+                link,
+                observedCfLinkId,
+                observedUrl,
+                observedExpiry);
+        }
+
+        if (!string.IsNullOrWhiteSpace(blockingAttemptStatus))
+        {
+            var msg = blockingAttemptStatus switch
+            {
+                "PENDING" => "A Cashfree payment attempt on this link is pending bank confirmation. Reservation retained.",
+                "INCOMPLETE" => "An incomplete payment attempt exists on Cashfree for this link. Reservation retained.",
+                "FLAGGED" => "A flagged payment attempt exists on Cashfree for this link. Reservation retained.",
+                _ => $"An unresolved payment attempt ({blockingAttemptStatus}) exists on Cashfree for this link. Reservation retained."
+            };
+            return new LinkRecoveryInspection(
+                LinkRecoveryState.HasPendingOrUncertainPayment,
+                linkStatus,
+                linkAmountPaid,
+                verifiedPayments,
+                blockingAttemptStatus,
+                false,
+                msg,
+                link,
+                observedCfLinkId,
+                observedUrl,
+                observedExpiry);
+        }
+
+        if (linkStatus == "PAID" || linkStatus == "PARTIALLY_PAID" || linkAmountPaid > 0m)
+        {
+            return new LinkRecoveryInspection(
+                LinkRecoveryState.Uncertain,
+                linkStatus,
+                linkAmountPaid,
+                verifiedPayments,
+                blockingAttemptStatus,
+                false,
+                "Cashfree link reports paid funds without a verified captured order payment; reconcile before releasing reservation.",
+                link,
+                observedCfLinkId,
+                observedUrl,
+                observedExpiry);
+        }
+
+        return linkStatus switch
+        {
+            "ACTIVE" => new LinkRecoveryInspection(
+                LinkRecoveryState.ActivePayable,
+                linkStatus,
+                0m,
+                verifiedPayments,
+                null,
+                true,
+                null,
+                link,
+                observedCfLinkId,
+                observedUrl,
+                observedExpiry),
+            "TERMINATION_REQUESTED" => new LinkRecoveryInspection(
+                LinkRecoveryState.TerminationPending,
+                linkStatus,
+                0m,
+                verifiedPayments,
+                null,
+                true,
+                "Cashfree is processing cancellation for this payment link. Waiting for confirmation.",
+                link,
+                observedCfLinkId,
+                observedUrl,
+                observedExpiry),
+            "EXPIRED" or "CANCELLED" or "TERMINATED" => new LinkRecoveryInspection(
+                LinkRecoveryState.TerminatedOrExpiredUnpaid,
+                linkStatus,
+                0m,
+                verifiedPayments,
+                null,
+                true,
+                null,
+                link,
+                observedCfLinkId,
+                observedUrl,
+                observedExpiry),
+            _ => new LinkRecoveryInspection(
+                LinkRecoveryState.Uncertain,
+                linkStatus,
+                linkAmountPaid,
+                verifiedPayments,
+                blockingAttemptStatus,
+                false,
+                $"Unrecognized Cashfree payment link status ({linkStatus}). Reservation retained.",
+                link,
+                observedCfLinkId,
+                observedUrl,
+                observedExpiry)
+        };
+    }
+
+    public async Task<LinkRecoveryInspection> InspectAndCancelPaymentLinkAsync(
+        int hospitalId,
+        string mode,
+        string linkId,
+        decimal expectedAmount,
+        int credentialId,
+        Guid idempotencyKey,
+        CancellationToken ct = default,
+        bool allowNotFoundLink = false,
+        string? expectedCfLinkId = null)
+    {
+        MutationKey(idempotencyKey);
+        _ = Id(linkId);
+        var c = await ResolveAsync(hospitalId, mode, credentialId, false, ct);
+
+        var before = await InspectPaymentLinkRecoveryAsync(
+            hospitalId, mode, linkId, expectedAmount, credentialId, ct, allowNotFoundLink, expectedCfLinkId);
+
+        if (before.State == LinkRecoveryState.TerminationPending)
+        {
+            for (var attempt = 0; before.State == LinkRecoveryState.TerminationPending && attempt < 2; attempt++)
+            {
+                await Task.Delay(150, ct);
+                before = await InspectPaymentLinkRecoveryAsync(
+                    hospitalId, mode, linkId, expectedAmount, credentialId, ct, allowNotFoundLink: false, expectedCfLinkId);
+            }
+            return before;
+        }
+
+        var canAttemptCancel =
+            before.State == LinkRecoveryState.ActivePayable ||
+            (before.State == LinkRecoveryState.PartiallyPaid &&
+             string.IsNullOrWhiteSpace(before.BlockingAttemptStatus) &&
+             before.GatewayLinkStatus is "ACTIVE" or "PARTIALLY_PAID");
+
+        if (!canAttemptCancel)
+            return before;
+
+        JsonElement cancelResp;
+        try
+        {
+            cancelResp = await SendAsync(c, HttpMethod.Post, $"links/{Id(linkId)}/cancel", null, idempotencyKey, ct);
+        }
+        catch (CashfreeGatewayException cfEx) when (cfEx.IsClientRejection)
+        {
+            // Re-inspect Cashfree when POST /cancel returns 4xx (e.g. a customer paid right as
+            // cancellation was submitted, or a partially paid link cannot be cancelled remotely).
+            var recheck = await InspectPaymentLinkRecoveryAsync(
+                hospitalId, mode, linkId, expectedAmount, credentialId, ct, allowNotFoundLink: false, expectedCfLinkId);
+            if (recheck.State == LinkRecoveryState.PartiallyPaid)
+            {
+                return recheck with
+                {
+                    ConflictMessage = !string.IsNullOrWhiteSpace(cfEx.GatewayMessage)
+                        ? $"Cashfree kept the remaining link active after partial payment ({cfEx.GatewayMessage})."
+                        : recheck.ConflictMessage ?? "Cashfree rejected cancellation of the partially paid link; remaining balance stays reserved until expiry."
+                };
+            }
+            if (recheck.State != LinkRecoveryState.ActivePayable)
+                return recheck;
+            throw;
+        }
+
+        if (Text(cancelResp, "link_id") != linkId)
+            throw new InvalidOperationException("Cancellation response identity mismatch.");
+
+        var after = await InspectPaymentLinkRecoveryAsync(
+            hospitalId, mode, linkId, expectedAmount, credentialId, ct, allowNotFoundLink: false, expectedCfLinkId);
+        for (var attempt = 0;
+             (after.State == LinkRecoveryState.TerminationPending ||
+              (after.State == LinkRecoveryState.ActivePayable && attempt == 0)) &&
+             attempt < 2;
+             attempt++)
+        {
+            await Task.Delay(150, ct);
+            after = await InspectPaymentLinkRecoveryAsync(
+                hospitalId, mode, linkId, expectedAmount, credentialId, ct, allowNotFoundLink: false, expectedCfLinkId);
+        }
+
+        if (after.State == LinkRecoveryState.ActivePayable)
+        {
+            return after with
+            {
+                State = LinkRecoveryState.TerminationPending,
+                ConflictMessage = "Cashfree cancellation was requested but link status is not yet confirmed terminal. Reconcile shortly."
+            };
+        }
+
+        return after;
+    }
+
     public sealed record VerifiedLinkPayment(string GatewayOrderId, string CfOrderId,
         string GatewayPaymentId, decimal Amount, string Currency);
 
@@ -870,8 +1297,7 @@ public sealed class HospitalCashfreeGatewayService
         Amount(expectedAmount);
         var link = await FetchPaymentLinkAsync(hospitalId, mode, linkId, credentialId, ct);
         if (Text(link, "link_currency") != "INR" ||
-            link.GetProperty("link_amount").GetDecimal() != expectedAmount ||
-            link.GetProperty("link_partial_payments").ValueKind != JsonValueKind.False)
+            link.GetProperty("link_amount").GetDecimal() != expectedAmount)
             throw new InvalidOperationException("Fixed payment link identity or amount mismatch.");
 
         if (Text(link, "link_status") != "PAID" ||
@@ -928,8 +1354,7 @@ public sealed class HospitalCashfreeGatewayService
                 return false;
 
             var attempts = await FetchOrderPaymentsAsync(hospitalId, mode, orderId, credentialId, ct);
-            if (attempts.EnumerateArray().Any(p => Text(p, "payment_status") is not
-                    ("FAILED" or "USER_DROPPED" or "CANCELLED" or "VOID")))
+            if (attempts.EnumerateArray().Any(p => !IsDefinitivelyUnpaidPaymentStatus(OptionalScalarText(p, "payment_status"))))
                 return false;
         }
         return true;

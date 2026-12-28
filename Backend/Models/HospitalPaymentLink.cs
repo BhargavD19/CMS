@@ -17,13 +17,27 @@ public class HospitalPaymentLink
             x.BillingId == billingId &&
             x.Provider == "Cashfree" &&
             x.Status != StatusPaid &&
-            !(x.Status == StatusCancelled && x.GatewayCancelledAtUtc != null) &&
+            !((x.Status == StatusCancelled || x.Status == StatusRevoked) &&
+              (x.GatewayCancelledAtUtc != null ||
+               (x.ReconciledAtUtc != null &&
+                (x.GatewayStatus == "EXPIRED" ||
+                 x.GatewayStatus == "CANCELLED" ||
+                 x.GatewayStatus == "TERMINATED" ||
+                 x.GatewayStatus == "NOT_FOUND")))) &&
             !(x.Status == StatusExpired &&
-              x.GatewayStatus == "EXPIRED" &&
               x.ReconciledAtUtc != null &&
-              x.GatewayPaymentId == null &&
-              x.HospitalPaymentOrderId == null &&
-              x.HospitalPaymentTransactionId == null));
+              (x.GatewayStatus == "EXPIRED" ||
+               x.GatewayStatus == "CANCELLED" ||
+               x.GatewayStatus == "TERMINATED" ||
+               x.GatewayStatus == "NOT_FOUND")) &&
+            !(x.Status == StatusFailed &&
+              x.ReconciledAtUtc != null &&
+              (x.GatewayCancelledAtUtc != null ||
+               x.GatewayStatus == "NOT_FOUND" ||
+               x.GatewayStatus == "EXPIRED" ||
+               x.GatewayStatus == "CANCELLED" ||
+               x.GatewayStatus == "TERMINATED")));
+
     // =====================================================
     // PAYMENT LINK STATUS CONSTANTS
     // =====================================================
@@ -32,13 +46,21 @@ public class HospitalPaymentLink
 
     public const string StatusActive = "Active";
 
+    public const string StatusPending = "Pending";
+
+    public const string StatusPartiallyPaid = "PartiallyPaid";
+
     public const string StatusPaid = "Paid";
 
     public const string StatusExpired = "Expired";
 
     public const string StatusCancelled = "Cancelled";
 
+    public const string StatusRevoked = "Revoked";
+
     public const string StatusFailed = "Failed";
+
+    public const string StatusTerminationRequested = "TerminationRequested";
 
     public const string StatusReviewRequired = "ReviewRequired";
 
@@ -375,7 +397,7 @@ public class HospitalPaymentLink
             }
 
             return Provider == "Cashfree" &&
-                   Status == StatusActive &&
+                   Status is StatusActive or StatusPartiallyPaid &&
                    CashfreeCredentialId.HasValue &&
                    CashfreeCredentialId.Value > 0 &&
                    Mode is ("Test" or "Live") &&
@@ -385,6 +407,36 @@ public class HospitalPaymentLink
                    !string.IsNullOrWhiteSpace(GatewayLinkId) &&
                    !string.IsNullOrWhiteSpace(
                        GatewayPaymentLinkUrl);
+        }
+    }
+
+    [NotMapped]
+    public bool IsConfirmedTerminalUnpaid =>
+        Status == StatusPaid
+            ? false
+            : ((Status is StatusCancelled or StatusRevoked &&
+                (GatewayCancelledAtUtc.HasValue ||
+                 (ReconciledAtUtc.HasValue &&
+                  GatewayStatus is "EXPIRED" or "CANCELLED" or "TERMINATED" or "NOT_FOUND"))) ||
+               (Status == StatusExpired &&
+                ReconciledAtUtc.HasValue &&
+                GatewayStatus is "EXPIRED" or "CANCELLED" or "TERMINATED" or "NOT_FOUND") ||
+               (Status == StatusFailed &&
+                ReconciledAtUtc.HasValue &&
+                (GatewayCancelledAtUtc.HasValue ||
+                 GatewayStatus is "NOT_FOUND" or "EXPIRED" or "CANCELLED" or "TERMINATED")));
+
+    [NotMapped]
+    public decimal ReservedBalanceAmount
+    {
+        get
+        {
+            if (Provider != "Cashfree" || Status == StatusPaid || IsConfirmedTerminalUnpaid)
+                return 0m;
+
+            var total = Amount ?? 0m;
+            var paid = PaidAmount ?? 0m;
+            return Math.Max(0m, decimal.Round(total - paid, 2, MidpointRounding.AwayFromZero));
         }
     }
 }

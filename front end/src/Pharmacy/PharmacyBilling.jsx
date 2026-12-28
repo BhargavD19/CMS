@@ -788,7 +788,17 @@ export default function PharmacyBilling() {
         key={`manual-${String(idOf(manualPaymentBill))}`}
         invoice={manualPaymentBill}
         canPay={true}
-        onClose={() => setManualPaymentBill(null)}
+        onClose={() => {
+          setManualPaymentBill(null);
+          load();
+        }}
+        onUpdated={async (fresh) => {
+          const merged = { ...manualPaymentBill, ...fresh };
+          setSelected((prev) => (prev && String(idOf(prev)) === String(idOf(merged)) ? { ...prev, ...merged } : prev));
+          setSavedBill((prev) => (prev && String(idOf(prev)) === String(idOf(merged)) ? { ...prev, ...merged } : prev));
+          setPayments(null);
+          await load();
+        }}
         onSubmit={submitManualPayment}
       />
     )}

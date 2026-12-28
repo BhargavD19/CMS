@@ -710,12 +710,37 @@ public sealed class HospitalPaymentWebhookService
                     return new Microsoft.AspNetCore.Mvc.StatusCodeResult(503);
 
                 var linkStatus = Text(linkPayload, "link_status") ?? Text(data, "link_status");
-                if (linkStatus is not ("PAID" or "EXPIRED" or "CANCELLED"))
+                var normalizedLinkStatus = linkStatus?.Trim().ToUpperInvariant();
+                if (normalizedLinkStatus is not ("PAID" or "PARTIALLY_PAID" or "EXPIRED" or "CANCELLED" or "TERMINATED" or "TERMINATION_REQUESTED"))
                 {
                     return new Microsoft.AspNetCore.Mvc.ObjectResult(new { received = false, status = "AwaitingReconciliation" })
                     {
                         StatusCode = 503
                     };
+                }
+
+                // Prevent out-of-order failed/expired/cancelled link events from mutating a confirmed Paid link.
+                if (link.IsPaid && normalizedLinkStatus is "EXPIRED" or "CANCELLED" or "TERMINATED")
+                {
+                    var outOfOrderLog = await RecordOrderOrLinkEventAsync(
+                        link.HospitalId, link.BranchId, link.BillingId, mode, link.CashfreeCredentialId!.Value,
+                        type, HospitalPaymentWebhookEvent.CategoryPaymentLink, link.GatewayOrderId,
+                        link.GatewayPaymentId, link.GatewayLinkId, link.HospitalPaymentOrderId, link.Id,
+                        link.Amount, raw, timestamp, ct);
+                    await MarkOrderOrLinkWebhookProcessedAsync(outOfOrderLog.EventId, ct);
+                    return new Microsoft.AspNetCore.Mvc.OkObjectResult(new
+                    {
+                        received = true,
+                        ignoredOutOfOrder = true,
+                        mode,
+                        duplicate = outOfOrderLog.Duplicate,
+                        eventId = outOfOrderLog.EventId,
+                        isSandbox = mode == "Test",
+                        financialProcessingConfirmed = true,
+                        reservationReleased = false,
+                        realPaymentConfirmed = mode == "Live",
+                        message = "Link is already confirmed Paid; out-of-order terminal event acknowledged safely."
+                    });
                 }
 
                 var linkEventLog = await RecordOrderOrLinkEventAsync(
@@ -724,7 +749,8 @@ public sealed class HospitalPaymentWebhookService
                     link.GatewayPaymentId, link.GatewayLinkId, link.HospitalPaymentOrderId, link.Id,
                     link.Amount, raw, timestamp, ct);
 
-                var linkResponse = await ReconcileLinkWebhookInternalAsync(link, linkService, ct);
+                var linkResponse = await ReconcileLinkWebhookInternalAsync(
+                    link, linkService, linkEventLog.Duplicate, linkEventLog.EventId, ct);
                 if (linkResponse is Microsoft.AspNetCore.Mvc.OkObjectResult)
                     await MarkOrderOrLinkWebhookProcessedAsync(linkEventLog.EventId, ct);
                 return linkResponse;
@@ -955,13 +981,16 @@ public sealed class HospitalPaymentWebhookService
                     type, HospitalPaymentWebhookEvent.CategoryPayment, gatewayOrderId, null, null,
                     order.Id, null, order.Amount, raw, timestamp, ct);
                 await MarkOrderOrLinkWebhookProcessedAsync(failedLog.EventId, ct);
+                var alreadyCaptured = order.Status == "Captured";
                 return new Microsoft.AspNetCore.Mvc.OkObjectResult(new
                 {
                     received = true,
+                    ignoredOutOfOrder = alreadyCaptured,
                     mode,
                     duplicate = failedLog.Duplicate,
                     eventId = failedLog.EventId,
-                    eventType = type
+                    eventType = type,
+                    status = order.Status
                 });
             }
 
@@ -1042,7 +1071,16 @@ public sealed class HospitalPaymentWebhookService
                     link.GatewayPaymentId != paymentId || link.Amount != order.Amount)
                     return new Microsoft.AspNetCore.Mvc.StatusCodeResult(503);
 
-                return await ReconcileLinkWebhookInternalAsync(link, linkService, ct);
+                var mappedLinkEventLog = await RecordOrderOrLinkEventAsync(
+                    order.HospitalId, order.BranchId, order.BillingId, mode, order.CashfreeCredentialId!.Value,
+                    type, HospitalPaymentWebhookEvent.CategoryPayment, gatewayOrderId, paymentId, link.GatewayLinkId,
+                    order.Id, link.Id, order.Amount, raw, timestamp, ct);
+
+                var mappedLinkResult = await ReconcileLinkWebhookInternalAsync(
+                    link, linkService, mappedLinkEventLog.Duplicate, mappedLinkEventLog.EventId, ct);
+                if (mappedLinkResult is Microsoft.AspNetCore.Mvc.OkObjectResult)
+                    await MarkOrderOrLinkWebhookProcessedAsync(mappedLinkEventLog.EventId, ct);
+                return mappedLinkResult;
             }
 
             var appointmentOwned = await _db.PatientAppointmentPayments.AsNoTracking()
@@ -1138,6 +1176,8 @@ public sealed class HospitalPaymentWebhookService
     private static async Task<Microsoft.AspNetCore.Mvc.IActionResult> ReconcileLinkWebhookInternalAsync(
         HospitalPaymentLink link,
         HospitalPaymentLinkService service,
+        bool duplicate,
+        long? eventId,
         CancellationToken ct)
     {
         var result = await service.ReconcileAsync(link.HospitalId, link.Id, ct);
@@ -1155,6 +1195,8 @@ public sealed class HospitalPaymentWebhookService
                     return new Microsoft.AspNetCore.Mvc.OkObjectResult(new
                     {
                         received = true,
+                        duplicate,
+                        eventId,
                         mode = link.Mode,
                         isSandbox = link.Mode == "Test",
                         financialProcessingConfirmed = isConfirmed,
@@ -1164,7 +1206,7 @@ public sealed class HospitalPaymentWebhookService
                 }
             }
         }
-        return new Microsoft.AspNetCore.Mvc.ObjectResult(new { received = false, status = "ReviewRequired" })
+        return new Microsoft.AspNetCore.Mvc.ObjectResult(new { received = false, duplicate, eventId, status = "ReviewRequired" })
         {
             StatusCode = 503
         };

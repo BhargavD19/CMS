@@ -112,6 +112,7 @@ builder.Services.AddScoped<ICashfreeSettlementEvidenceProvider>(sp =>
     sp.GetRequiredService<CashfreeSettlementGatewayService>());
 
 // Hospital Cashfree order, link, allocation, webhook, refund, dispute & chargeback services.
+builder.Services.AddScoped<HospitalInvoiceBalanceService>();
 builder.Services.AddScoped<HospitalPaymentOrderService>();
 builder.Services.AddScoped<HospitalPaymentAllocationService>();
 builder.Services.AddScoped<HospitalPaymentLinkService>();
@@ -203,6 +204,22 @@ if (!builder.Environment.IsDevelopment())
             $"https://www.{bareDomain}"
         });
     }
+}
+else
+{
+    AddValidOrigins(new[]
+    {
+        "http://localhost:3000",
+        "https://localhost:3000",
+        "http://127.0.0.1:3000",
+        "http://localhost:5173",
+        "https://localhost:5173",
+        "http://127.0.0.1:5173",
+        "http://localhost:5102",
+        "https://localhost:7178",
+        builder.Configuration["App:AdminLoginUrl"],
+        builder.Configuration["Payments:Cashfree:WebhookUrl"]
+    });
 }
 
 var allowedOrigins = originSet.ToArray();
@@ -533,18 +550,25 @@ if (app.Environment.IsDevelopment())
 // 12. COMMON MIDDLEWARE
 // ======================================================
 
-// TLS is terminated by the public reverse proxy in Docker deployments.
-if (string.Equals(Environment.GetEnvironmentVariable("BEHIND_PROXY"), "true", StringComparison.OrdinalIgnoreCase))
+// TLS is terminated by the public reverse proxy in Docker deployments,
+// and by local tunnels (e.g. ngrok) or dev proxies in Development.
+var behindProxy = string.Equals(
+    Environment.GetEnvironmentVariable("BEHIND_PROXY"),
+    "true",
+    StringComparison.OrdinalIgnoreCase);
+
+if (behindProxy || app.Environment.IsDevelopment())
 {
     var forwardedHeadersOptions = new ForwardedHeadersOptions
     {
-        ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto
+        ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto | ForwardedHeaders.XForwardedHost
     };
     forwardedHeadersOptions.KnownNetworks.Clear();
     forwardedHeadersOptions.KnownProxies.Clear();
     app.UseForwardedHeaders(forwardedHeadersOptions);
 }
-else
+
+if (!behindProxy && !app.Environment.IsDevelopment())
 {
     app.UseHttpsRedirection();
 }

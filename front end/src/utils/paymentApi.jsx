@@ -639,6 +639,7 @@ export const fetchHospitalQrOrder = localOrderId => paymentApi("GET hospital-pay
 export const reconcileHospitalQrOrder = (localOrderId, query = {}) => paymentApi("POST hospital-payments/qrs/orders/{localOrderId}/reconcile", { params: { localOrderId }, query });
 export const fetchHospitalPaymentLink = id => paymentApi("GET hospital-payments/links/{id}", { params: { id } });
 export const reconcileHospitalPaymentLink = id => paymentApi("POST hospital-payments/links/{id}/reconcile", { params: { id } });
+export const reconcileBillingReservations = billId => paymentApi("POST Billing/{billId}/reconcile-reservations", { params: { billId } });
 
 export const fetchAppointmentPaymentContext = appointmentId => paymentApi("GET Appointment/{appointmentId}/payment-context", { params: { appointmentId } });
 export const fetchPatientAppointmentPaymentStatus = appointmentId => paymentApi("GET patient/appointments/{appointmentId}/payment-status", { params: { appointmentId } });

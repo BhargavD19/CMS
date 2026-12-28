@@ -6,6 +6,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using AuthDemo.Data;
+using AuthDemo.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -18,10 +19,14 @@ namespace AuthDemo.Controllers;
 public sealed class PublicHospitalPaymentsController : ControllerBase
 {
     private readonly AppDbContext _db;
+    private readonly HospitalInvoiceBalanceService _balanceService;
 
-    public PublicHospitalPaymentsController(AppDbContext db)
+    public PublicHospitalPaymentsController(
+        AppDbContext db,
+        HospitalInvoiceBalanceService? balanceService = null)
     {
         _db = db;
+        _balanceService = balanceService ?? new HospitalInvoiceBalanceService(db);
     }
 
     private static string HashToken(string token)
@@ -86,38 +91,15 @@ public sealed class PublicHospitalPaymentsController : ControllerBase
             });
         }
 
-        // Same net-payment approach as existing
-        // HospitalPaymentsController:
-        // paid transactions minus processed refunds.
-        var paidTransactions =
-            await _db.BillingPaymentTransactions
-                .AsNoTracking()
-                .Where(x =>
-                    x.HospitalId == link.HospitalId &&
-                    x.BillingId == bill.Id &&
-                    x.Status == "Paid")
-                .SumAsync(
-                    x => (decimal?)x.Amount,
-                    cancellationToken) ?? 0m;
-
-        var processedRefunds =
-            await _db.HospitalPaymentRefunds
-                .AsNoTracking()
-                .Where(x =>
-                    x.HospitalId == link.HospitalId &&
-                    x.BillingId == bill.Id &&
-                    x.Status == "processed")
-                .SumAsync(
-                    x => (decimal?)x.Amount,
-                    cancellationToken) ?? 0m;
-
-        var paidAmount = Math.Max(
-            0m,
-            paidTransactions - processedRefunds);
+        // Centralized net-payment calculation across paid transactions, processed refunds, and lost disputes.
+        var paidAmount = await _balanceService.CalculateNetPaidAsync(
+            link.HospitalId,
+            bill.Id,
+            cancellationToken);
 
         var remainingAmount = Math.Max(
             0m,
-            bill.TotalAmount - paidAmount);
+            decimal.Round(bill.TotalAmount - paidAmount, 2, MidpointRounding.AwayFromZero));
 
         var paymentStatus =
             remainingAmount <= 0m

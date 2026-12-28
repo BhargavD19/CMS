@@ -37,8 +37,8 @@ public sealed class RequirePermissionFilter : IAsyncAuthorizationFilter
                    ?? principal.FindFirstValue("role");
 
         // Admin and SuperAdmin manage the system and are not restricted by
-        // Doctor/Receptionist user permissions.
-        if (role is not ("Doctor" or "Receptionist"))
+        // staff user permission rows.
+        if (role is not ("Doctor" or "Receptionist" or "Nurse" or "LabTechnician" or "Pharmacist"))
             return;
 
         if (!int.TryParse(principal.FindFirstValue(ClaimTypes.NameIdentifier), out var userId))
