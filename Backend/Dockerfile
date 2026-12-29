@@ -8,7 +8,7 @@ RUN dotnet publish Adminclinic.csproj -c Release -o /out --no-restore
 FROM mcr.microsoft.com/dotnet/aspnet:8.0
 WORKDIR /app
 COPY --from=build /out ./
-RUN mkdir -p /var/lib/adminclinic/dataprotection && chown -R $APP_UID:$APP_UID /app /var/lib/adminclinic
+RUN mkdir -p /app/wwwroot /app/private-data /var/lib/adminclinic/dataprotection && chown -R $APP_UID:$APP_UID /app /var/lib/adminclinic
 USER $APP_UID
 EXPOSE 5000
 ENTRYPOINT ["dotnet", "Adminclinic.dll"]

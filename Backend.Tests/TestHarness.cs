@@ -407,7 +407,9 @@ internal sealed class TestCmsFixture : IDisposable
             sp.GetRequiredService<HospitalCashfreeGatewayService>(),
             sp.GetRequiredService<HospitalPaymentOrderService>(),
             sp.GetRequiredService<HospitalPaymentAllocationService>(),
-            sp.GetRequiredService<ILogger<HospitalPaymentsController>>());
+            sp.GetRequiredService<ILogger<HospitalPaymentsController>>(),
+            sp.GetRequiredService<IConfiguration>(),
+            sp.GetRequiredService<IHostEnvironment>());
         if (user != null)
         {
             controller.ControllerContext = new ControllerContext
@@ -425,7 +427,9 @@ internal sealed class TestCmsFixture : IDisposable
         var controller = new HospitalPaymentQrsController(
             sp.GetRequiredService<AppDbContext>(),
             sp.GetRequiredService<PaymentMerchantRouter>(),
-            sp.GetRequiredService<HospitalPaymentOrderService>());
+            sp.GetRequiredService<HospitalPaymentOrderService>(),
+            sp.GetRequiredService<IConfiguration>(),
+            sp.GetRequiredService<IHostEnvironment>());
         if (user != null)
         {
             controller.ControllerContext = new ControllerContext

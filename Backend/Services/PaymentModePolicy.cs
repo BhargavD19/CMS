@@ -46,6 +46,7 @@ public static class PaymentModePolicy
     /// for the configured environment and connected database.
     ///
     /// - Production (SandboxIsolation omitted): permits ONLY Live mode; Test is blocked.
+    /// - Development (SandboxIsolation omitted): fails closed for both Test and Live.
     /// - Development (SandboxIsolation configured and matching connected DB):
     ///   permits Test by default, and permits Live ONLY when
     ///   Payments:AllowLiveInDevelopment is explicitly true.
@@ -85,9 +86,10 @@ public static class PaymentModePolicy
         if (hasServer != hasDatabase)
             return false;
 
-        // Production / non-sandbox deployments permit Live mode only.
+        // Production / non-sandbox deployments permit Live mode only;
+        // Development without SandboxIsolation fails closed for both Test and Live.
         if (!hasServer)
-            return mode == LiveMode;
+            return !IsDevelopmentHost(environment) && mode == LiveMode;
 
         if (!IsDevelopmentHost(environment))
             return false;
@@ -126,7 +128,7 @@ public static class PaymentModePolicy
             return false;
 
         if (!hasServer)
-            return mode == LiveMode;
+            return !IsDevelopmentHost(environment) && mode == LiveMode;
 
         if (!IsDevelopmentHost(environment))
             return false;
@@ -158,6 +160,12 @@ public static class PaymentModePolicy
             !configuration.GetValue<bool>(AllowLiveInDevelopmentKey))
         {
             return "Live mode is disabled in Development. Set Payments:AllowLiveInDevelopment to true only after explicit authorization.";
+        }
+
+        if (string.Equals(requestedMode, TestMode, StringComparison.Ordinal) &&
+            IsDevelopmentHost(environment))
+        {
+            return "Sandbox mode in Development requires Payments:SandboxIsolation:Server and Payments:SandboxIsolation:Database matching the connected local database.";
         }
 
         return "Selected mode does not match the configured financial environment.";

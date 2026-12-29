@@ -181,6 +181,14 @@ if (!string.IsNullOrWhiteSpace(scalarAllowedOrigins))
         StringSplitOptions.RemoveEmptyEntries));
 }
 
+var envAllowedOrigins = builder.Configuration["CORS_ALLOWED_ORIGINS"];
+if (!string.IsNullOrWhiteSpace(envAllowedOrigins))
+{
+    AddValidOrigins(envAllowedOrigins.Split(
+        new[] { ',', ';' },
+        StringSplitOptions.RemoveEmptyEntries));
+}
+
 if (!builder.Environment.IsDevelopment())
 {
     var configuredDomain = (
@@ -291,13 +299,12 @@ builder.Services.AddSwaggerGen(options =>
 
 var jwtKey = builder.Configuration["Jwt:Key"];
 
-if (!EF.IsDesignTime &&
-    (string.IsNullOrWhiteSpace(jwtKey) ||
-     Encoding.UTF8.GetByteCount(jwtKey) < 32))
+if (!EF.IsDesignTime)
 {
-    throw new InvalidOperationException(
-        "Jwt:Key must contain at least 32 UTF-8 bytes."
-    );
+    StartupConfigurationValidator.Validate(
+        builder.Configuration,
+        builder.Environment,
+        allowedOrigins);
 }
 
 var effectiveJwtKey = !string.IsNullOrWhiteSpace(jwtKey)
@@ -485,6 +492,39 @@ using (var scope = app.Services.CreateScope())
         context,
         app.Logger,
         app.Lifetime.ApplicationStopping);
+
+    if (context.Database.IsMySql())
+    {
+        var dbConnection = context.Database.GetDbConnection();
+        var shouldClose = dbConnection.State != System.Data.ConnectionState.Open;
+        if (shouldClose)
+        {
+            await dbConnection.OpenAsync(app.Lifetime.ApplicationStopping);
+        }
+
+        try
+        {
+            using var checkCmd = dbConnection.CreateCommand();
+            checkCmd.CommandText =
+                "SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'Hospitals'";
+            var hasHospitals = Convert.ToInt32(
+                await checkCmd.ExecuteScalarAsync(app.Lifetime.ApplicationStopping)) > 0;
+
+            if (!hasHospitals)
+            {
+                throw new InvalidOperationException(
+                    "Target MySQL database does not contain the base CMS schema ('Hospitals' table missing). " +
+                    "Import CMSDB_MySQL_Converted.sql into the database before starting the application.");
+            }
+        }
+        finally
+        {
+            if (shouldClose)
+            {
+                await dbConnection.CloseAsync();
+            }
+        }
+    }
 
     var pendingMigrations = await context.Database.GetPendingMigrationsAsync(
         app.Lifetime.ApplicationStopping);
@@ -885,6 +925,45 @@ app.UseAuthorization();
 // ======================================================
 
 app.MapControllers();
+
+static async Task<IResult> BuildHealthResponseAsync(
+    AppDbContext db,
+    IConfiguration configuration,
+    IHostEnvironment environment,
+    CancellationToken ct)
+{
+    var dbConnected = false;
+    try
+    {
+        dbConnected = await db.Database.CanConnectAsync(ct);
+    }
+    catch
+    {
+        dbConnected = false;
+    }
+
+    var payload = new
+    {
+        status = dbConnected ? "Healthy" : "Unhealthy",
+        environment = environment.EnvironmentName,
+        databaseConnected = dbConnected,
+        workers = new
+        {
+            hospitalReconciliationEnabled = configuration.GetValue<bool>("HospitalReconciliationWorker:Enabled"),
+            paymentLinkRecoveryEnabled = configuration.GetValue<bool>("HospitalReconciliationWorker:PaymentLinkRecoveryEnabled"),
+            cancellationRecoveryEnabled = configuration.GetValue<bool>("HospitalReconciliationWorker:CancellationRecoveryEnabled"),
+            automaticAllocationEnabled = configuration.GetValue<bool>("HospitalPaymentRecovery:AutomaticAllocationEnabled"),
+            cmsWebhookRetryEnabled = configuration.GetValue<bool>("Payments:CmsWebhookRetry:Enabled")
+        }
+    };
+
+    return dbConnected
+        ? Results.Ok(payload)
+        : Results.Json(payload, statusCode: StatusCodes.Status503ServiceUnavailable);
+}
+
+app.MapGet("/health", BuildHealthResponseAsync).AllowAnonymous();
+app.MapGet("/api/health", BuildHealthResponseAsync).AllowAnonymous();
 
 // ======================================================
 // 24. RUN APPLICATION

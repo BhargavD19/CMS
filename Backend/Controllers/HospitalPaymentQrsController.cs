@@ -12,6 +12,8 @@ using AuthDemo.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Hosting;
 
 namespace AuthDemo.Controllers;
 
@@ -40,15 +42,21 @@ public sealed class HospitalPaymentQrsController : ControllerBase
     private readonly AppDbContext _db;
     private readonly PaymentMerchantRouter _router;
     private readonly HospitalPaymentOrderService _orders;
+    private readonly IConfiguration? _configuration;
+    private readonly IHostEnvironment? _environment;
 
     public HospitalPaymentQrsController(
         AppDbContext db,
         PaymentMerchantRouter router,
-        HospitalPaymentOrderService orders)
+        HospitalPaymentOrderService orders,
+        IConfiguration? configuration = null,
+        IHostEnvironment? environment = null)
     {
         _db = db;
         _router = router;
         _orders = orders;
+        _configuration = configuration;
+        _environment = environment;
     }
 
     // =====================================================
@@ -573,7 +581,7 @@ public sealed class HospitalPaymentQrsController : ControllerBase
         var (availability, _) = isCancelled
             ? await _orders.GetInvoiceAvailabilityAsync(HospitalId, bill, ct)
             : (null, null);
-        var envAllowed = PaymentModePolicy.IsFinancialEnvironmentAllowed(null, _db, order.Mode);
+        var envAllowed = PaymentModePolicy.IsFinancialEnvironmentAllowed(_configuration, _db, order.Mode, _environment);
         var canResumePayment = !paymentConfirmed && displayStatus == "Pending" &&
             !isExpired && !string.IsNullOrWhiteSpace(order.PaymentSessionId) && envAllowed;
         var canCancelOrder = !paymentConfirmed && !isCancelled && !isTerminationPending && !requiresReview &&
