@@ -92,8 +92,11 @@ export default defineConfig(({ mode }) => {
       port: 3000,
       strictPort: false,
       host: "0.0.0.0",
+      cors: true,
 
       allowedHosts: [
+        "localhost",
+        "127.0.0.1",
         ".trycloudflare.com",
         ".ngrok-free.dev",
         ".ngrok.io",

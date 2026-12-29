@@ -312,6 +312,7 @@ export const API_ENDPOINTS = {
     list: "Billing",
     byId: "Billing/{id}",
     payment: "Billing/{billId}/payment",
+    reconcileReservations: "Billing/{billId}/reconcile-reservations",
     paymentHistory: "Billing/{billId}/payments",
   },
   payment: {
@@ -1143,6 +1144,12 @@ export const PAYMENT_API_CONTRACTS = {
   "POST hospital-payments/links/{id}/reconcile": {
     "method": "POST",
     "path": "hospital-payments/links/{id}/reconcile",
+    "auth": "hospital",
+    "query": []
+  },
+  "POST Billing/{billId}/reconcile-reservations": {
+    "method": "POST",
+    "path": "Billing/{billId}/reconcile-reservations",
     "auth": "hospital",
     "query": []
   },

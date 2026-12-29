@@ -328,11 +328,13 @@ internal sealed class TestCmsFixture : IDisposable
         services.AddScoped<NotificationService>();
         services.AddScoped<PaymentMerchantRouter>();
         services.AddScoped<HospitalCashfreeGatewayService>();
+        services.AddScoped<HospitalInvoiceBalanceService>();
         services.AddScoped<HospitalPaymentOrderService>();
         services.AddScoped<HospitalPaymentAllocationService>();
         services.AddScoped<HospitalPaymentLinkService>();
         services.AddScoped<HospitalRefundReconciliationService>();
         services.AddScoped<HospitalPaymentWebhookService>();
+        services.AddScoped<HospitalSettlementReconciliationLockService>();
         services.AddScoped<HospitalPaymentRecoveryLockService>();
         services.AddScoped<HospitalPaymentRecoveryService>();
         services.AddScoped<HospitalPaymentRecoveryExecutor>();
@@ -434,12 +436,32 @@ internal sealed class TestCmsFixture : IDisposable
         return controller;
     }
 
+    public static HospitalPaymentLinksController CreateHospitalPaymentLinksController(
+        IServiceProvider sp,
+        ClaimsPrincipal? user = null)
+    {
+        var controller = new HospitalPaymentLinksController(
+            sp.GetRequiredService<AppDbContext>(),
+            sp.GetRequiredService<PaymentMerchantRouter>(),
+            sp.GetRequiredService<HospitalPaymentLinkService>());
+        if (user != null)
+        {
+            controller.ControllerContext = new ControllerContext
+            {
+                HttpContext = new DefaultHttpContext { User = user }
+            };
+        }
+        return controller;
+    }
+
     public static BillingController CreateBillingController(IServiceProvider sp, ClaimsPrincipal user)
         => new(
             sp.GetRequiredService<AppDbContext>(),
             sp.GetRequiredService<NotificationService>(),
             sp.GetRequiredService<ILogger<BillingController>>(),
-            sp.GetRequiredService<IConfiguration>())
+            sp.GetRequiredService<IConfiguration>(),
+            sp.GetRequiredService<HospitalInvoiceBalanceService>(),
+            sp)
         {
             ControllerContext = new ControllerContext
             {
@@ -485,6 +507,7 @@ internal sealed class TestCmsFixture : IDisposable
         {
             ObjectResult obj => obj.StatusCode ?? 200,
             StatusCodeResult sc => sc.StatusCode,
+            ForbidResult => 403,
             _ => 200
         };
 

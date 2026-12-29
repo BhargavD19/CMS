@@ -19,6 +19,7 @@ jest.mock("../utils/paymentApi", () => {
     createHospitalPaymentLink: jest.fn(),
     reconcileHospitalPaymentLink: jest.fn(),
     revokeHospitalPaymentLink: jest.fn(),
+    reconcileBillingReservations: jest.fn(),
     fetchInvoiceForCheckout: jest.fn(),
     loadInvoicePaymentSettings: jest.fn(),
   };
@@ -92,7 +93,9 @@ describe("Hospital Billing Cashfree Elements SDK upiQr & Manual Cash Checkout", 
       provider: "Cashfree",
       mode: "Live",
       paymentLinksEnabled: true,
+      s2sQrEnabled: true,
     });
+    paymentApi.reconcileBillingReservations.mockResolvedValue({ reconciledCount: 0 });
     paymentApi.loadInvoicePaymentSettings.mockResolvedValue({ active: null });
     paymentApi.fetchHospitalBillingOrders.mockResolvedValue({
       billingId: 41,
@@ -789,5 +792,230 @@ describe("Hospital Billing Cashfree Elements SDK upiQr & Manual Cash Checkout", 
     expect(partialReleaseState.reservationReleased).toBe(true);
     expect(partialReleaseState.canRetryPayment).toBe(false);
     expect(partialReleaseState.availableAmount).toBe(0);
+  });
+
+  it("blocks QR generation while a Creating (Expired) link reserves balance, dynamically releases on Revoke, calls onUpdated, and creates UPI QR", async () => {
+    const sdk = createMockCashfreeElementsSdk();
+    window.Cashfree = sdk.factory;
+
+    const invoice = {
+      id: 43,
+      invoiceNumber: "BILL-38",
+      billingType: "Pharmacy",
+      patientName: "Ajaykumar Borigorla",
+      totalAmount: 398.48,
+      paidAmount: 0,
+      balanceDue: 398.48,
+      status: "Pending",
+    };
+
+    let linkReleased = false;
+    paymentApi.fetchInvoiceForCheckout.mockResolvedValue(invoice);
+    paymentApi.fetchHospitalBillingOrders.mockImplementation(async () => ({
+      billingId: 43,
+      totalAmount: 398.48,
+      paidAmount: 0,
+      outstandingAmount: 398.48,
+      reservedAmount: linkReleased ? 0 : 398.48,
+      reservedPaymentLinkAmount: linkReleased ? 0 : 398.48,
+      availableAmount: linkReleased ? 398.48 : 0,
+      orders: [],
+      paymentLinks: linkReleased
+        ? []
+        : [
+            {
+              paymentLinkId: 1,
+              gatewayLinkId: "pl_hosp_43_stuck",
+              amount: 398.48,
+              paidAmount: 0,
+              reservedAmount: 398.48,
+              currency: "INR",
+              mode: "Live",
+              status: "Creating",
+              isExpired: true,
+              canReconcile: true,
+              canRevoke: true,
+              requiresReconciliation: true,
+            },
+          ],
+    }));
+
+    paymentApi.revokeHospitalPaymentLink.mockImplementationOnce(async () => {
+      linkReleased = true;
+      return {
+        paymentLinkId: 1,
+        status: "Failed",
+        reservationReleased: true,
+        availableAmount: 398.48,
+        message: "Payment link not created on Cashfree; reservation released.",
+      };
+    });
+
+    paymentApi.createHospitalQr.mockResolvedValueOnce({
+      localOrderId: "qr_after_link_release_43",
+      gatewayOrderId: "hosp_qr_43",
+      amount: 398.48,
+      currency: "INR",
+      mode: "Live",
+      paymentSessionId: "session_qr_43",
+    });
+
+    const onUpdated = jest.fn();
+    render(
+      <InvoicePaymentCheckout
+        invoice={invoice}
+        onClose={jest.fn()}
+        onUpdated={onUpdated}
+        canPay={true}
+        initialMethod="upi"
+      />
+    );
+
+    expect(await screen.findByText(/Creating \(Unconfirmed \/ Expired locally\)/i)).toBeInTheDocument();
+    const blockedPayBtn = screen.getByRole("button", { name: /Resume or cancel existing request above/i });
+    expect(blockedPayBtn).toBeDisabled();
+
+    fireEvent.click(screen.getByRole("button", { name: /Revoke payment link/i }));
+
+    const readyQrBtn = await screen.findByRole("button", { name: /^Generate UPI QR$/i });
+    await waitFor(() => expect(readyQrBtn).toBeEnabled());
+    expect(paymentApi.revokeHospitalPaymentLink).toHaveBeenCalledWith(1);
+    expect(onUpdated).toHaveBeenCalledWith(expect.objectContaining({ id: 43 }));
+    expect(screen.queryByRole("region", { name: /Pending payment links/i })).not.toBeInTheDocument();
+
+    await act(async () => {
+      fireEvent.click(readyQrBtn);
+    });
+    await waitFor(() =>
+      expect(paymentApi.createHospitalQr).toHaveBeenCalledWith(
+        expect.objectContaining({ billingId: 43, amount: 398.48 })
+      )
+    );
+  });
+
+  it("shows merchant S2S QR capability notice and allows switching to Payment Link when s2sQrEnabled is false", async () => {
+    paymentApi.fetchHospitalPaymentGatewayStatus.mockResolvedValueOnce({
+      enabled: true,
+      provider: "Cashfree",
+      mode: "Live",
+      paymentLinksEnabled: true,
+      s2sQrEnabled: false,
+      supportedMethods: ["card", "netbanking", "payment_link"],
+    });
+
+    const invoice = {
+      id: 44,
+      invoiceNumber: "BILL-44",
+      billingType: "Pharmacy",
+      patientName: "Sita Devi",
+      totalAmount: 250.0,
+      paidAmount: 0,
+      balanceDue: 250.0,
+      status: "Pending",
+    };
+
+    paymentApi.fetchInvoiceForCheckout.mockResolvedValue(invoice);
+    paymentApi.fetchHospitalBillingOrders.mockResolvedValue({
+      billingId: 44,
+      totalAmount: 250,
+      paidAmount: 0,
+      outstandingAmount: 250,
+      reservedAmount: 0,
+      reservedPaymentLinkAmount: 0,
+      availableAmount: 250,
+      orders: [],
+      paymentLinks: [],
+    });
+
+    render(
+      <InvoicePaymentCheckout
+        invoice={invoice}
+        onClose={jest.fn()}
+        onUpdated={jest.fn()}
+        canPay={true}
+        initialMethod="upi"
+      />
+    );
+
+    expect(await screen.findByText(/Direct UPI QR unavailable for this merchant/i)).toBeInTheDocument();
+    const disabledQrBtn = screen.getByRole("button", { name: /UPI QR unavailable for merchant/i });
+    expect(disabledQrBtn).toBeDisabled();
+
+    fireEvent.click(screen.getByRole("button", { name: /Use Payment Link/i }));
+    const linkPayBtn = await screen.findByRole("button", { name: /^Generate Payment Link$/i });
+    expect(linkPayBtn).toBeEnabled();
+  });
+
+  it("ManualPaymentModal auto-reconciles stale Creating(Expired) link on open and enables Cash collection dynamically", async () => {
+    const invoice = {
+      id: 45,
+      invoiceNumber: "BILL-45",
+      billingType: "Pharmacy",
+      patientName: "Rohan Das",
+      totalAmount: 398.48,
+      paidAmount: 0,
+      balanceDue: 398.48,
+      status: "Pending",
+    };
+
+    let staleReleased = false;
+    paymentApi.fetchInvoiceForCheckout.mockResolvedValue(invoice);
+    paymentApi.fetchHospitalBillingOrders.mockImplementation(async () => ({
+      billingId: 45,
+      totalAmount: 398.48,
+      paidAmount: 0,
+      outstandingAmount: 398.48,
+      reservedAmount: staleReleased ? 0 : 398.48,
+      reservedPaymentLinkAmount: staleReleased ? 0 : 398.48,
+      availableAmount: staleReleased ? 398.48 : 0,
+      orders: [],
+      paymentLinks: staleReleased
+        ? []
+        : [
+            {
+              paymentLinkId: 11,
+              amount: 398.48,
+              status: "Creating",
+              isExpired: true,
+              canReconcile: true,
+              canRevoke: true,
+            },
+          ],
+    }));
+    paymentApi.reconcileBillingReservations.mockImplementationOnce(async () => {
+      staleReleased = true;
+      return { reconciledCount: 1, availableAmount: 398.48 };
+    });
+
+    const onSubmit = jest.fn().mockResolvedValue(undefined);
+    const onUpdated = jest.fn();
+    render(
+      <ManualPaymentModal
+        invoice={invoice}
+        onClose={jest.fn()}
+        onSubmit={onSubmit}
+        onUpdated={onUpdated}
+        canPay={true}
+      />
+    );
+
+    await waitFor(() => expect(paymentApi.reconcileBillingReservations).toHaveBeenCalledWith(45));
+    await waitFor(() => expect(onUpdated).toHaveBeenCalled());
+    const amountInput = await screen.findByLabelText(/Amount received/i);
+    expect(amountInput).toHaveValue(398.48);
+
+    const submitBtn = screen.getByRole("button", { name: /Record payment/i });
+    expect(submitBtn).toBeEnabled();
+    await act(async () => {
+      fireEvent.click(submitBtn);
+    });
+    await waitFor(() =>
+      expect(onSubmit).toHaveBeenCalledWith(
+        expect.objectContaining({
+          paymentMode: "Cash",
+          amount: 398.48,
+        })
+      )
+    );
   });
 });

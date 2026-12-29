@@ -140,6 +140,13 @@ public sealed class HospitalPaymentLinksController
             return false;
         }
 
+        if (!User.IsInRole("Admin") &&
+            !User.IsInRole("Receptionist") &&
+            !User.IsInRole("Pharmacist"))
+        {
+            return false;
+        }
+
         if (!User.IsInRole("Admin"))
         {
             if (!BranchId.HasValue ||
@@ -746,6 +753,8 @@ public sealed class HospitalPaymentLinksController
 
             paymentLink.PaidAmount,
 
+            reservedAmount = paymentLink.ReservedBalanceAmount,
+
             paymentLink.Provider,
 
             paymentLink.Mode,
@@ -757,6 +766,8 @@ public sealed class HospitalPaymentLinksController
             paymentLink.GatewayPaymentId,
 
             status,
+
+            gatewayStatus = paymentLink.GatewayStatus,
 
             historical,
 
@@ -772,6 +783,19 @@ public sealed class HospitalPaymentLinksController
                 : null,
 
             isExpired = paymentLink.IsExpired,
+
+            terminationRequested = paymentLink.Status == HospitalPaymentLink.StatusTerminationRequested,
+
+            canReconcile = !historical &&
+                           paymentLink.CashfreeCredentialId is > 0 &&
+                           !string.IsNullOrWhiteSpace(paymentLink.GatewayLinkId),
+
+            canRevoke = !historical &&
+                        paymentLink.Status != HospitalPaymentLink.StatusPaid &&
+                        !paymentConfirmed &&
+                        paymentLink.Status != HospitalPaymentLink.StatusTerminationRequested &&
+                        paymentLink.CashfreeCredentialId is > 0 &&
+                        !string.IsNullOrWhiteSpace(paymentLink.GatewayLinkId),
 
             paymentConfirmed,
 
@@ -820,7 +844,6 @@ public sealed class HospitalPaymentLinksController
     // =====================================================
 
     [HttpPost("{id:long}/reconcile")]
-    [Authorize(Roles = "Admin")]
     public async Task<IActionResult> Reconcile(
         long id,
         CancellationToken cancellationToken)
@@ -1072,33 +1095,15 @@ public sealed class HospitalPaymentLinksController
         }
 
         // =================================================
-        // PREVENT CANCELLATION OF PAID LINKS
-        //
-        // A completed payment requires a refund,
-        // not payment link cancellation.
-        // =================================================
-
-        if (paymentLink.Status ==
-                HospitalPaymentLink.StatusPaid ||
-            paymentLink.IsPaid)
-        {
-            return Conflict(new
-            {
-                message =
-                    "A paid payment link cannot be revoked. " +
-                    "Use the refund API if a refund is required."
-            });
-        }
-
-        // =================================================
-        // CANCEL CASHFREE HOSTED PAYMENT LINK
+        // CANCEL OR RECONCILE CASHFREE HOSTED PAYMENT LINK
         //
         // Never mark a hosted link cancelled based only
         // on local revocation.
         //
-        // The service must verify Cashfree cancellation,
-        // check for successful payments and release
-        // reservations only when it is safe.
+        // Even for Paid or Cancelled links, the service
+        // verifies ledger integrity / idempotency,
+        // reconciles completed payments instead of cancelling
+        // them, and releases unused reservations safely.
         // =====================================================
 
         return await _links.RevokeAsync(

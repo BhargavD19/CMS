@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Collections.Concurrent;
 using System.Data;
 using System.Linq;
 using System.Threading;
@@ -40,6 +41,7 @@ public sealed class CmsWebhookRetryBackgroundService
 
     private long _activationCursor;
     private long _retryCursor;
+    private readonly SemaphoreSlim _nonMySqlLease = new(1, 1);
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly IConfiguration _configuration;
     private readonly IHostEnvironment? _environment;
@@ -188,35 +190,42 @@ public sealed class CmsWebhookRetryBackgroundService
         var lockDb = lockScope.ServiceProvider
             .GetRequiredService<AppDbContext>();
 
-        var connectionString =
-            lockDb.Database.GetConnectionString();
+        var isMySql = lockDb.Database.IsMySql();
+        MySqlConnection? lockConnection = null;
+        var acquired = false;
 
-        if (string.IsNullOrWhiteSpace(connectionString))
+        if (isMySql)
         {
-            throw new InvalidOperationException(
-                "CMS Cashfree webhook retry requires " +
-                "a MySQL connection string.");
+            var connectionString = lockDb.Database.GetConnectionString();
+            if (string.IsNullOrWhiteSpace(connectionString))
+            {
+                throw new InvalidOperationException(
+                    "CMS Cashfree webhook retry requires a MySQL connection string.");
+            }
+
+            lockConnection = new MySqlConnection(connectionString);
+            await lockConnection.OpenAsync(token);
+
+            var lockName = MySqlAdvisoryLockHelper.NormalizeLockName(LockName);
+            acquired = await MySqlAdvisoryLockHelper.TryAcquireAsync(
+                lockConnection,
+                lockName,
+                timeoutSeconds: 0,
+                cancellationToken: token);
         }
-
-        await using var lockConnection =
-            new MySqlConnection(connectionString);
-
-        await lockConnection.OpenAsync(token);
-
-        var lockName = MySqlAdvisoryLockHelper.NormalizeLockName(LockName);
-
-        // =================================================
-        // PAYMENTS - ACQUIRE DISTRIBUTED LOCK
-        // =================================================
-
-        var acquired = await MySqlAdvisoryLockHelper.TryAcquireAsync(
-            lockConnection,
-            lockName,
-            timeoutSeconds: 0,
-            cancellationToken: token);
+        else if (string.Equals(lockDb.Database.ProviderName, "Microsoft.EntityFrameworkCore.Sqlite", StringComparison.Ordinal))
+        {
+            acquired = await _nonMySqlLease.WaitAsync(0, token);
+        }
+        else
+        {
+            throw new InvalidOperationException("Unsupported database provider for webhook retry advisory locking.");
+        }
 
         if (!acquired)
         {
+            if (lockConnection != null)
+                await lockConnection.DisposeAsync();
             _logger.LogDebug(
                 "CMS Cashfree retry lock unavailable.");
 
@@ -298,7 +307,7 @@ public sealed class CmsWebhookRetryBackgroundService
             foreach (var id in ids)
             {
                 token.ThrowIfCancellationRequested();
-                if (lockConnection.State != ConnectionState.Open)
+                if (lockConnection != null && lockConnection.State != ConnectionState.Open)
                 {
                     _logger.LogWarning("CMS Cashfree webhook retry lock connection lost; stopping batch.");
                     break;
@@ -319,26 +328,38 @@ public sealed class CmsWebhookRetryBackgroundService
             // PAYMENTS - RELEASE DISTRIBUTED LOCK
             // =============================================
 
-            try
+            if (lockConnection != null)
             {
-                if (lockConnection.State != ConnectionState.Open ||
-                    !await MySqlAdvisoryLockHelper.TryReleaseAsync(lockConnection, lockName))
+                try
+                {
+                    var releaseName = MySqlAdvisoryLockHelper.NormalizeLockName(LockName);
+                    if (lockConnection.State != ConnectionState.Open ||
+                        !await MySqlAdvisoryLockHelper.TryReleaseAsync(lockConnection, releaseName))
+                    {
+                        _logger.LogWarning(
+                            "CMS Cashfree webhook retry lock release incomplete; clearing pool.");
+                        await MySqlAdvisoryLockHelper.ClearPoolIfMySqlAsync(lockConnection);
+                    }
+                }
+                catch (Exception ex)
                 {
                     _logger.LogWarning(
-                        "CMS Cashfree webhook retry lock release incomplete; clearing pool.");
+                        ex,
+                        "CMS Cashfree webhook retry lock " +
+                        "release failed.");
+
+                    // Prevent a potentially locked session
+                    // from being reused through connection pooling.
                     await MySqlAdvisoryLockHelper.ClearPoolIfMySqlAsync(lockConnection);
                 }
+                finally
+                {
+                    await lockConnection.DisposeAsync();
+                }
             }
-            catch (Exception ex)
+            else if (acquired)
             {
-                _logger.LogWarning(
-                    ex,
-                    "CMS Cashfree webhook retry lock " +
-                    "release failed.");
-
-                // Prevent a potentially locked session
-                // from being reused through connection pooling.
-                await MySqlAdvisoryLockHelper.ClearPoolIfMySqlAsync(lockConnection);
+                _nonMySqlLease.Release();
             }
         }
     }

@@ -25,6 +25,7 @@ public sealed class HospitalPaymentLinkService
     private readonly IConfiguration _config;
     private readonly HospitalPaymentAllocationService _allocation;
     private readonly HospitalPaymentOrderService? _orderService;
+    private readonly HospitalInvoiceBalanceService _balance;
     private readonly ILogger<HospitalPaymentLinkService> _logger;
     private readonly IHostEnvironment? _environment;
 
@@ -32,7 +33,8 @@ public sealed class HospitalPaymentLinkService
         HospitalCashfreeGatewayService gateway, IConfiguration config,
         ILogger<HospitalPaymentLinkService> logger, HospitalPaymentAllocationService allocation,
         HospitalPaymentOrderService? orderService = null,
-        IHostEnvironment? environment = null)
+        IHostEnvironment? environment = null,
+        HospitalInvoiceBalanceService? balanceService = null)
     {
         _db = db;
         _gateway = gateway;
@@ -41,6 +43,7 @@ public sealed class HospitalPaymentLinkService
         _allocation = allocation;
         _orderService = orderService;
         _environment = environment;
+        _balance = balanceService ?? new HospitalInvoiceBalanceService(db);
     }
 
     private bool IsFinancialEnvironmentAllowed(string? mode) =>
@@ -100,6 +103,7 @@ public sealed class HospitalPaymentLinkService
         if (prepareError != null) return prepareError;
 
         HospitalPaymentLink link;
+        long? reconcileExistingCreatingLinkId = null;
         await using (var tx = await _db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct))
         {
             var current = (await _db.Billings.FromSqlInterpolated(
@@ -121,88 +125,107 @@ public sealed class HospitalPaymentLinkService
                     return Error(409, "Idempotency key belongs to another request.");
                 if (!ValidLink(old) || !IsFinancialEnvironmentAllowed(old.Mode))
                     return Error(409, "Existing link belongs to an incompatible financial environment.", old.Id);
-                return Response(old, true);
+                if (old.Status == HospitalPaymentLink.StatusCreating)
+                {
+                    reconcileExistingCreatingLinkId = old.Id;
+                }
+                else
+                {
+                    return Response(old, true);
+                }
             }
-            var merchant = await _db.HospitalMerchantSettings.AsNoTracking().SingleOrDefaultAsync(x => x.HospitalId == hospitalId, ct);
-            if (merchant == null || merchant.Provider != "Cashfree" || !merchant.IsEnabled || !merchant.IsCredentialVerified ||
-                !PaymentModePolicy.IsValidMode(merchant.Mode))
-                return Error(409, "Hospital Cashfree merchant is not eligible.");
-            if (!IsFinancialEnvironmentAllowed(merchant.Mode))
-                return Error(409, "Merchant mode does not match the configured financial database environment.");
-            if (await _db.HospitalPaymentOrders.AsNoTracking().AnyAsync(x =>
-                    x.HospitalId == hospitalId && x.BillingId == bill.Id && x.Mode != merchant.Mode, ct) ||
-                await _db.HospitalPaymentTransactions.AsNoTracking().AnyAsync(x =>
-                    x.HospitalId == hospitalId && x.BillingId == bill.Id && x.Mode != merchant.Mode, ct) ||
-                await _db.HospitalPaymentLinks.AsNoTracking().AnyAsync(x =>
-                    x.HospitalId == hospitalId && x.BillingId == bill.Id && x.Mode != merchant.Mode, ct))
-                return Error(409, "Invoice contains payment records from another gateway environment.");
-            var credential = await _db.CashfreeMerchantCredentials.AsNoTracking().SingleOrDefaultAsync(x =>
-                x.Provider == CashfreeMerchantCredential.ProviderCashfree &&
-                x.HospitalId == hospitalId && x.MerchantType == "Hospital" && x.Mode == merchant.Mode &&
-                x.IsActive && x.IsVerified && x.RetiredAt == null, ct);
-            if (credential == null || !credential.HasStoredCredentials() ||
-                !PaymentModePolicy.IsModeAllowed(merchant.Mode, credential.Mode) || !credential.CanUseForNewPayments("Hospital", hospitalId, merchant.Mode))
-                return Error(409, "Verified hospital credentials required.");
-            if (await _db.CashfreeMerchantCredentials.AsNoTracking().AnyAsync(x =>
+            if (!reconcileExistingCreatingLinkId.HasValue)
+            {
+                var merchant = await _db.HospitalMerchantSettings.AsNoTracking().SingleOrDefaultAsync(x => x.HospitalId == hospitalId, ct);
+                if (merchant == null || merchant.Provider != "Cashfree" || !merchant.IsEnabled || !merchant.IsCredentialVerified ||
+                    !PaymentModePolicy.IsValidMode(merchant.Mode))
+                    return Error(409, "Hospital Cashfree merchant is not eligible.");
+                if (!IsFinancialEnvironmentAllowed(merchant.Mode))
+                    return Error(409, "Merchant mode does not match the configured financial database environment.");
+                if (await _db.HospitalPaymentOrders.AsNoTracking().AnyAsync(x =>
+                        x.HospitalId == hospitalId && x.BillingId == bill.Id && x.Mode != merchant.Mode, ct) ||
+                    await _db.HospitalPaymentTransactions.AsNoTracking().AnyAsync(x =>
+                        x.HospitalId == hospitalId && x.BillingId == bill.Id && x.Mode != merchant.Mode, ct) ||
+                    await _db.HospitalPaymentLinks.AsNoTracking().AnyAsync(x =>
+                        x.HospitalId == hospitalId && x.BillingId == bill.Id && x.Mode != merchant.Mode, ct))
+                    return Error(409, "Invoice contains payment records from another gateway environment.");
+                var credential = await _db.CashfreeMerchantCredentials.AsNoTracking().SingleOrDefaultAsync(x =>
                     x.Provider == CashfreeMerchantCredential.ProviderCashfree &&
                     x.HospitalId == hospitalId && x.MerchantType == "Hospital" && x.Mode == merchant.Mode &&
-                    x.RetiredAt == null && x.Version > credential.Version, ct))
-                return Error(409, "A newer Cashfree credential is awaiting verification.");
-            var (paid, refunded, orders, qrs, links, errorResult) =
-                await ComputeInvoiceBalanceAsync(hospitalId, bill.Id, ct);
-            if (errorResult != null) return errorResult;
+                    x.IsActive && x.IsVerified && x.RetiredAt == null, ct);
+                if (credential == null || !credential.HasStoredCredentials() ||
+                    !PaymentModePolicy.IsModeAllowed(merchant.Mode, credential.Mode) || !credential.CanUseForNewPayments("Hospital", hospitalId, merchant.Mode))
+                    return Error(409, "Verified hospital credentials required.");
+                if (await _db.CashfreeMerchantCredentials.AsNoTracking().AnyAsync(x =>
+                        x.Provider == CashfreeMerchantCredential.ProviderCashfree &&
+                        x.HospitalId == hospitalId && x.MerchantType == "Hospital" && x.Mode == merchant.Mode &&
+                        x.RetiredAt == null && x.Version > credential.Version, ct))
+                    return Error(409, "A newer Cashfree credential is awaiting verification.");
+                var (balance, errorResult) = await _balance.CalculateAsync(
+                    hospitalId, current, failOnOpenDisputes: true, ct);
+                if (errorResult != null) return errorResult;
 
-            var outstanding = Math.Max(0m, current.TotalAmount - paid + refunded);
-            if (outstanding <= 0m)
-                return Error(409, "Invoice is already paid.");
+                var outstanding = balance!.Outstanding;
+                if (outstanding <= 0m)
+                    return Error(409, "Invoice is already paid.");
 
-            var totalReserved = orders + qrs + links;
-            var available = Math.Round(outstanding - totalReserved, 2, MidpointRounding.AwayFromZero);
-            var charge = amount ?? available;
-            if (charge <= 0 || charge > available || decimal.Round(charge, 2) != charge)
-                return new ConflictObjectResult(new
+                var totalReserved = balance.TotalReserved;
+                var available = balance.Available;
+                var charge = amount ?? available;
+                if (charge <= 0 || charge > available || decimal.Round(charge, 2) != charge)
+                    return new ConflictObjectResult(new
+                    {
+                        code = "INSUFFICIENT_UNRESERVED_BALANCE",
+                        message = "Amount exceeds unreserved invoice balance.",
+                        paymentLinkId = (long?)null,
+                        outstandingAmount = outstanding,
+                        reservedAmount = totalReserved,
+                        reservedOrderAmount = balance.OrderReserved,
+                        reservedQrAmount = balance.LegacyQrReserved,
+                        reservedPaymentLinkAmount = balance.LinkReserved,
+                        availableAmount = available
+                    });
+                var key = Guid.NewGuid();
+                var now = DateTime.UtcNow;
+                // Hosted links do not use the legacy public-token endpoint. Store a
+                // random non-recoverable hash to satisfy its existing required field.
+                link = new HospitalPaymentLink
                 {
-                    message = "Amount exceeds unreserved invoice balance.",
-                    paymentLinkId = (long?)null,
-                    outstandingAmount = outstanding,
-                    reservedAmount = totalReserved,
-                    reservedOrderAmount = orders,
-                    reservedQrAmount = qrs,
-                    reservedPaymentLinkAmount = links,
-                    availableAmount = Math.Max(0m, available)
-                });
-            var key = Guid.NewGuid();
-            var now = DateTime.UtcNow;
-            // Hosted links do not use the legacy public-token endpoint. Store a
-            // random non-recoverable hash to satisfy its existing required field.
-            link = new HospitalPaymentLink
+                    HospitalId = hospitalId,
+                    BillingId = bill.Id,
+                    BranchId = bill.BranchId,
+                    PatientId = bill.PatientId,
+                    Provider = "Cashfree",
+                    Mode = merchant.Mode,
+                    CashfreeCredentialId = credential.Id,
+                    TokenHash = Convert.ToHexString(SHA256.HashData(RandomNumberGenerator.GetBytes(32))).ToLowerInvariant(),
+                    GatewayLinkId = "hl_" + key.ToString("N"),
+                    GatewayIdempotencyKey = key,
+                    IdempotencyKey = idempotencyKey,
+                    Amount = charge,
+                    Currency = "INR",
+                    Purpose = purpose,
+                    Status = HospitalPaymentLink.StatusCreating,
+                    CreatedAtUtc = now,
+                    ExpiresAtUtc = now.AddHours(expiryHours),
+                    CreatedByUserId = userId,
+                    GatewayRequestedAtUtc = now,
+                    UpdatedAtUtc = now
+                };
+                _db.HospitalPaymentLinks.Add(link);
+                await _db.SaveChangesAsync(ct);
+            }
+            else
             {
-                HospitalId = hospitalId,
-                BillingId = bill.Id,
-                BranchId = bill.BranchId,
-                PatientId = bill.PatientId,
-                Provider = "Cashfree",
-                Mode = merchant.Mode,
-                CashfreeCredentialId = credential.Id,
-                TokenHash = Convert.ToHexString(SHA256.HashData(RandomNumberGenerator.GetBytes(32))).ToLowerInvariant(),
-                GatewayLinkId = "hl_" + key.ToString("N"),
-                GatewayIdempotencyKey = key,
-                IdempotencyKey = idempotencyKey,
-                Amount = charge,
-                Currency = "INR",
-                Purpose = purpose,
-                Status = HospitalPaymentLink.StatusCreating,
-                CreatedAtUtc = now,
-                ExpiresAtUtc = now.AddHours(expiryHours),
-                CreatedByUserId = userId,
-                GatewayRequestedAtUtc = now,
-                UpdatedAtUtc = now
-            };
-            _db.HospitalPaymentLinks.Add(link);
-            await _db.SaveChangesAsync(ct);
+                link = prior[0];
+            }
             await tx.CommitAsync(ct);
         }
         _db.Entry(link).State = EntityState.Detached;
+        if (reconcileExistingCreatingLinkId.HasValue)
+        {
+            return await ReconcileAsync(hospitalId, reconcileExistingCreatingLinkId.Value, ct);
+        }
         try
         {
             var remote = await _gateway.CreatePaymentLinkAsync(hospitalId, link.Mode!, link.GatewayLinkId!,
@@ -230,11 +253,76 @@ public sealed class HospitalPaymentLinkService
             return Response(saved, false);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (HospitalCashfreeGatewayService.CashfreeGatewayException cfEx) when (cfEx.IsClientRejection)
+        {
+            _db.ChangeTracker.Clear();
+            _logger.LogWarning(
+                "Cashfree rejected hosted link creation. HospitalId={HospitalId}, LinkId={LinkId}, HttpStatus={HttpStatus}, GatewayCode={GatewayCode}, GatewayMessage={GatewayMessage}",
+                hospitalId, link.Id, cfEx.HttpStatusCode, cfEx.GatewayCode, cfEx.GatewayMessage);
+            try
+            {
+                var inspection = await _gateway.InspectPaymentLinkRecoveryAsync(
+                    hospitalId, link.Mode!, link.GatewayLinkId!, link.Amount!.Value,
+                    link.CashfreeCredentialId!.Value, ct, allowNotFoundLink: true);
+                if (inspection.State == HospitalCashfreeGatewayService.LinkRecoveryState.ActivePayable &&
+                    inspection.RawLink.HasValue)
+                {
+                    var recovered = await RecoverCreatedLinkMetadataAsync(hospitalId, link, inspection.RawLink.Value, ct);
+                    if (recovered != null)
+                        return Response(recovered, true);
+                }
+                if (inspection.State == HospitalCashfreeGatewayService.LinkRecoveryState.TerminatedOrExpiredUnpaid)
+                {
+                    return await ReleaseUnusedLinkReservationAsync(
+                        hospitalId,
+                        link,
+                        HospitalPaymentLink.StatusFailed,
+                        inspection.GatewayLinkStatus,
+                        null,
+                        null,
+                        ct,
+                        failureCode: SanitizeText(cfEx.GatewayCode ?? "CASHFREE_LINK_REJECTED", 100),
+                        failureReason: SanitizeText(cfEx.GatewayMessage ?? cfEx.Message, 1000),
+                        responseStatusCode: 422,
+                        responseCode: cfEx.GatewayCode ?? "CASHFREE_LINK_REJECTED",
+                        overrideMessage: !string.IsNullOrWhiteSpace(cfEx.GatewayMessage)
+                            ? $"Cashfree rejected payment link creation: {cfEx.GatewayMessage}. Reservation has been released."
+                            : "Cashfree rejected payment link creation. Reservation has been released.");
+                }
+            }
+            catch (Exception verifyEx)
+            {
+                _logger.LogWarning(verifyEx,
+                    "Verification after rejected hosted link creation failed; retaining reservation until reconciled. HospitalId={HospitalId}, LinkId={LinkId}",
+                    hospitalId, link.Id);
+            }
+
+            await RecordFailureDiagnosticsAsync(hospitalId, link.Id, cfEx.GatewayCode, cfEx.GatewayMessage ?? cfEx.Message, ct);
+            return new ObjectResult(new
+            {
+                code = "LINK_CREATION_UNCERTAIN",
+                message = "Payment link creation outcome is uncertain; reconcile existing link before retrying.",
+                paymentLinkId = link.Id,
+                requiresReconciliation = true,
+                reservationReleased = false
+            })
+            { StatusCode = 502 };
+        }
         catch (Exception ex)
         {
+            _db.ChangeTracker.Clear();
             _logger.LogError(ex, "Hosted link creation uncertain. HospitalId={HospitalId}, LinkId={LinkId}", hospitalId, link.Id);
+            await RecordFailureDiagnosticsAsync(hospitalId, link.Id, "GATEWAY_TIMEOUT_OR_ERROR", ex.Message, ct);
             // Creating remains reserved. Never retry with a different remote ID.
-            return Error(502, "Link creation uncertain; reconcile existing link before retrying.", link.Id);
+            return new ObjectResult(new
+            {
+                code = "LINK_CREATION_UNCERTAIN",
+                message = "Link creation uncertain; reconcile existing link before retrying.",
+                paymentLinkId = link.Id,
+                requiresReconciliation = true,
+                reservationReleased = false
+            })
+            { StatusCode = 502 };
         }
     }
 
@@ -243,11 +331,17 @@ public sealed class HospitalPaymentLinkService
         PaymentModePolicy.IsValidMode(link.Mode) && !string.IsNullOrWhiteSpace(link.GatewayLinkId) &&
         link.Amount is > 0m && link.Currency == "INR";
 
+    private static string? SanitizeText(string? value, int maxLength)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return null;
+        var clean = value.Trim().Replace('\r', ' ').Replace('\n', ' ');
+        return clean.Length <= maxLength ? clean : clean[..maxLength];
+    }
+
     private static bool MatchesRemote(HospitalPaymentLink link, JsonElement remote) =>
         Text(remote, "link_id") == link.GatewayLinkId &&
         Text(remote, "link_currency") == "INR" && MoneyEquals(remote, "link_amount", link.Amount!.Value) &&
-        (link.CfLinkId == null || Text(remote, "cf_link_id") == link.CfLinkId) &&
-        remote.TryGetProperty("link_partial_payments", out var partial) && partial.ValueKind == JsonValueKind.False;
+        (link.CfLinkId == null || Text(remote, "cf_link_id") == link.CfLinkId);
 
     private static bool SameIdentity(HospitalPaymentLink a, HospitalPaymentLink b) =>
         a.Id == b.Id && a.HospitalId == b.HospitalId && a.BillingId == b.BillingId &&
@@ -255,6 +349,59 @@ public sealed class HospitalPaymentLinkService
         a.Mode == b.Mode && a.CashfreeCredentialId == b.CashfreeCredentialId &&
         a.GatewayLinkId == b.GatewayLinkId && a.CfLinkId == b.CfLinkId &&
         a.Amount == b.Amount && a.Currency == b.Currency;
+
+    private async Task<(HospitalInvoiceBalanceService.InvoiceBalanceSummary? Balance, IActionResult? Error)>
+        LoadInvoiceBalanceSnapshotAsync(int hospitalId, int billingId, CancellationToken ct)
+    {
+        var bill = await _db.Billings.AsNoTracking()
+            .SingleOrDefaultAsync(x => x.Id == billingId && x.HospitalId == hospitalId, ct);
+        if (bill == null)
+            return (null, Error(404, "Invoice not found."));
+        return await _balance.CalculateAsync(hospitalId, bill, failOnOpenDisputes: false, ct);
+    }
+
+    private async Task RecordFailureDiagnosticsAsync(
+        int hospitalId, long linkId, string? code, string? reason, CancellationToken ct)
+    {
+        try
+        {
+            var now = DateTime.UtcNow;
+            var safeCode = SanitizeText(code, 100);
+            var safeReason = SanitizeText(reason, 1000);
+            await _db.HospitalPaymentLinks
+                .Where(x => x.Id == linkId && x.HospitalId == hospitalId)
+                .ExecuteUpdateAsync(s => s
+                    .SetProperty(x => x.ReconciliationAttemptCount, x => x.ReconciliationAttemptCount + 1)
+                    .SetProperty(x => x.LastReconciliationAttemptAtUtc, now)
+                    .SetProperty(x => x.LastGatewayCheckAtUtc, now)
+                    .SetProperty(x => x.UpdatedAtUtc, now)
+                    .SetProperty(x => x.FailureCode, safeCode)
+                    .SetProperty(x => x.FailureReason, safeReason), ct);
+        }
+        catch (Exception logEx)
+        {
+            _logger.LogDebug(logEx, "Skipped recording link failure diagnostics. LinkId={LinkId}", linkId);
+        }
+    }
+
+    private async Task<Guid?> EnsureLinkIdempotencyKeyAsync(int hospitalId, long linkId, CancellationToken ct)
+    {
+        await using var tx = await _db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+        var current = (await _db.HospitalPaymentLinks.FromSqlInterpolated(
+            $"SELECT * FROM HospitalPaymentLinks WHERE Id = {linkId} AND HospitalId = {hospitalId} FOR UPDATE")
+            .ToListAsync(ct))
+            .SingleOrDefault();
+        if (current == null) return null;
+        if (!current.GatewayIdempotencyKey.HasValue || current.GatewayIdempotencyKey == Guid.Empty)
+        {
+            current.GatewayIdempotencyKey = Guid.NewGuid();
+            current.UpdatedAtUtc = DateTime.UtcNow;
+            await _db.SaveChangesAsync(ct);
+        }
+        await tx.CommitAsync(ct);
+        _db.Entry(current).State = EntityState.Detached;
+        return current.GatewayIdempotencyKey;
+    }
 
     public async Task<IActionResult> ReconcileAsync(int hospitalId, long linkId, CancellationToken cancellationToken)
     {
@@ -267,44 +414,256 @@ public sealed class HospitalPaymentLinkService
         if (!ValidLink(link)) return Error(409, "Missing verified Cashfree link identity.", linkId);
         if (!IsFinancialEnvironmentAllowed(link.Mode))
             return Error(409, "Link mode does not match the financial database environment.", linkId);
+
+        if (link.IsPaid)
+        {
+            var (paidBal, _) = await LoadInvoiceBalanceSnapshotAsync(hospitalId, link.BillingId, ct);
+            return new OkObjectResult(new
+            {
+                code = "LINK_ALREADY_PAID",
+                paymentLinkId = linkId,
+                billingId = link.BillingId,
+                status = HospitalPaymentLink.StatusPaid,
+                gatewayStatus = link.GatewayStatus ?? "PAID",
+                mode = link.Mode,
+                isSandbox = PaymentModePolicy.IsTestMode(link.Mode),
+                paymentConfirmed = true,
+                financialAllocationCompleted = true,
+                realPaymentConfirmed = PaymentModePolicy.IsLiveMode(link.Mode),
+                reservationReleased = true,
+                orderId = link.HospitalPaymentOrderId,
+                gatewayPaymentId = link.GatewayPaymentId,
+                paidAmount = paidBal?.AlreadyPaid ?? link.PaidAmount,
+                outstandingAmount = paidBal?.Outstanding,
+                reservedAmount = paidBal?.TotalReserved,
+                availableAmount = paidBal?.Available,
+                message = "Payment link is already paid and allocated."
+            });
+        }
+
         try
         {
-            var remote = await _gateway.FetchPaymentLinkAsync(hospitalId, link.Mode!, link.GatewayLinkId!,
-                link.CashfreeCredentialId!.Value, ct);
-            if (!MatchesRemote(link, remote)) return Error(409, "Gateway link identity mismatch.", linkId);
-            var remoteStatus = Text(remote, "link_status");
-            var verified = await _gateway.VerifyPaymentLinkPaymentAsync(hospitalId, link.Mode!,
-                link.GatewayLinkId!, link.Amount!.Value, link.CashfreeCredentialId.Value, ct);
-            if (verified == null)
+            var allowNotFound = link.Status is HospitalPaymentLink.StatusCreating
+                                    or HospitalPaymentLink.StatusFailed
+                                    or HospitalPaymentLink.StatusExpired
+                                && link.CfLinkId == null
+                                && !link.GatewayCreatedAtUtc.HasValue;
+
+            var inspection = await _gateway.InspectPaymentLinkRecoveryAsync(
+                hospitalId, link.Mode!, link.GatewayLinkId!, link.Amount!.Value,
+                link.CashfreeCredentialId!.Value, ct, allowNotFound, link.CfLinkId);
+
+            return await ApplyReconcileInspectionAsync(hospitalId, link, inspection, ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (HospitalCashfreeGatewayService.CashfreeGatewayException cfEx)
+        {
+            _db.ChangeTracker.Clear();
+            await RecordFailureDiagnosticsAsync(hospitalId, linkId, cfEx.GatewayCode, cfEx.GatewayMessage ?? cfEx.Message, ct);
+            var (bal, _) = await LoadInvoiceBalanceSnapshotAsync(hospitalId, link.BillingId, ct);
+            _logger.LogWarning(
+                "Hosted link reconciliation gateway error. HospitalId={HospitalId}, LinkId={LinkId}, HttpStatus={HttpStatus}, GatewayCode={GatewayCode}",
+                hospitalId, linkId, cfEx.HttpStatusCode, cfEx.GatewayCode);
+            return new ObjectResult(new
             {
-                if (remoteStatus == "ACTIVE" && link.Status == HospitalPaymentLink.StatusCreating)
-                {
-                    var recovered = await RecoverCreatedLinkMetadataAsync(hospitalId, link, remote, ct);
-                    if (recovered == null)
-                        return Error(409, "Link identity changed; manual review required.", linkId);
-                    return Response(recovered, true);
-                }
+                code = cfEx.GatewayCode ?? "CASHFREE_RECONCILE_ERROR",
+                message = !string.IsNullOrWhiteSpace(cfEx.GatewayMessage)
+                    ? $"Cashfree link status check failed ({cfEx.GatewayCode ?? $"HTTP {cfEx.HttpStatusCode}"}): {cfEx.GatewayMessage}"
+                    : "Link reconciliation failed against Cashfree. Reservation retained until confirmed.",
+                paymentLinkId = linkId,
+                billingId = link.BillingId,
+                status = link.Status,
+                gatewayHttpStatus = cfEx.HttpStatusCode,
+                requiresReconciliation = true,
+                reservationReleased = false,
+                paidAmount = bal?.AlreadyPaid,
+                outstandingAmount = bal?.Outstanding,
+                reservedAmount = bal?.TotalReserved,
+                availableAmount = bal?.Available
+            })
+            {
+                StatusCode = cfEx.IsClientRejection ? 422 : 502
+            };
+        }
+        catch (Exception ex)
+        {
+            _db.ChangeTracker.Clear();
+            await RecordFailureDiagnosticsAsync(hospitalId, linkId, "GATEWAY_RECONCILE_UNCERTAIN", ex.Message, ct);
+            _logger.LogError(ex, "Hosted link reconciliation uncertain. HospitalId={HospitalId}, LinkId={LinkId}", hospitalId, linkId);
+            return new ObjectResult(new
+            {
+                code = "LINK_RECONCILIATION_UNCERTAIN",
+                message = "Link reconciliation uncertain. Check existing records before retrying.",
+                paymentLinkId = linkId,
+                requiresReconciliation = true,
+                reservationReleased = false
+            })
+            { StatusCode = 502 };
+        }
+    }
 
-                if (remoteStatus is "EXPIRED" or "CANCELLED" && MoneyEquals(remote, "link_amount_paid", 0m))
-                {
-                    if (!await _gateway.AreAllPaymentLinkOrdersUnpaidAsync(
-                            hospitalId, link.Mode!, link.GatewayLinkId!, link.CashfreeCredentialId.Value, ct))
-                        return Error(409, "Gateway link has pending or paid order attempts; reservation retained.", linkId);
+    private async Task<IActionResult> ApplyReconcileInspectionAsync(
+        int hospitalId,
+        HospitalPaymentLink link,
+        HospitalCashfreeGatewayService.LinkRecoveryInspection inspection,
+        CancellationToken ct)
+    {
+        if (inspection.State == HospitalCashfreeGatewayService.LinkRecoveryState.Paid)
+        {
+            return await AllocateLinkPaymentsInternalAsync(
+                hospitalId, link, inspection, finalizeFullPaid: true, conflictOnAlreadyPaidRevoke: false, ct: ct);
+        }
 
-                    var releaseStatus = remoteStatus == "EXPIRED"
-                        ? HospitalPaymentLink.StatusExpired
-                        : HospitalPaymentLink.StatusCancelled;
-                    return await ReleaseUnusedLinkReservationAsync(
-                        hospitalId, link, releaseStatus, remoteStatus, null, null, ct);
-                }
+        if (inspection.State == HospitalCashfreeGatewayService.LinkRecoveryState.PartiallyPaid)
+        {
+            return await AllocateLinkPaymentsInternalAsync(
+                hospitalId, link, inspection, finalizeFullPaid: false, conflictOnAlreadyPaidRevoke: false, ct: ct);
+        }
 
-                return Error(409, "No unique verified successful payment. Reservation retained.", linkId);
-            }
-            if (verified.Amount != link.Amount || verified.Currency != "INR")
-                return Error(409, "Linked payment amount or currency mismatch.", linkId);
+        if (inspection.State == HospitalCashfreeGatewayService.LinkRecoveryState.ActivePayable &&
+            inspection.RawLink.HasValue)
+        {
+            var recovered = await RecoverCreatedLinkMetadataAsync(hospitalId, link, inspection.RawLink.Value, ct);
+            if (recovered == null)
+                return Error(409, "Link identity changed; manual review required.", link.Id);
 
-            // Persist the provider order mapping before invoking the existing allocator.
-            // Both reservations remain counted until finalization; no early release.
+            var (bal, _) = await LoadInvoiceBalanceSnapshotAsync(hospitalId, link.BillingId, ct);
+            return new OkObjectResult(new
+            {
+                code = link.Status == HospitalPaymentLink.StatusCreating ? "LINK_RECOVERED_ACTIVE" : "LINK_STILL_ACTIVE",
+                paymentLinkId = recovered.Id,
+                billingId = recovered.BillingId,
+                amount = recovered.Amount,
+                currency = recovered.Currency,
+                paymentLinkUrl = recovered.IsActive ? recovered.GatewayPaymentLinkUrl : null,
+                status = recovered.Status,
+                gatewayStatus = recovered.GatewayStatus ?? "ACTIVE",
+                mode = recovered.Mode,
+                isSandbox = PaymentModePolicy.IsTestMode(recovered.Mode),
+                expiresAtUtc = recovered.ExpiresAtUtc,
+                gatewayExpiresAtUtc = recovered.GatewayExpiresAtUtc,
+                paymentConfirmed = false,
+                reservationReleased = false,
+                canRetryPayment = (bal?.Available ?? 0m) > 0m,
+                paidAmount = bal?.AlreadyPaid,
+                outstandingAmount = bal?.Outstanding,
+                reservedAmount = bal?.TotalReserved,
+                availableAmount = bal?.Available,
+                reused = true,
+                message = "Payment link is active on Cashfree and waiting for customer payment."
+            });
+        }
+
+        if (inspection.State == HospitalCashfreeGatewayService.LinkRecoveryState.TerminatedOrExpiredUnpaid)
+        {
+            var targetStatus = inspection.GatewayLinkStatus switch
+            {
+                "EXPIRED" => HospitalPaymentLink.StatusExpired,
+                "NOT_FOUND" => HospitalPaymentLink.StatusFailed,
+                _ => HospitalPaymentLink.StatusCancelled
+            };
+            var failureCode = inspection.GatewayLinkStatus == "NOT_FOUND" ? "GATEWAY_LINK_NOT_FOUND" : null;
+            var failureReason = inspection.GatewayLinkStatus == "NOT_FOUND"
+                ? "Payment link was never created on Cashfree and its unused reservation was safely released."
+                : null;
+            return await ReleaseUnusedLinkReservationAsync(
+                hospitalId, link, targetStatus, inspection.GatewayLinkStatus,
+                null, null, ct, failureCode: failureCode, failureReason: failureReason);
+        }
+
+        if (inspection.State == HospitalCashfreeGatewayService.LinkRecoveryState.TerminationPending)
+        {
+            await UpdateLinkInFlightStateAsync(
+                hospitalId, link, HospitalPaymentLink.StatusTerminationRequested,
+                inspection.GatewayLinkStatus, null, null, null, inspection.ConflictMessage, ct);
+            var (bal, _) = await LoadInvoiceBalanceSnapshotAsync(hospitalId, link.BillingId, ct);
+            return new AcceptedResult(string.Empty, new
+            {
+                code = "LINK_TERMINATION_REQUESTED",
+                paymentLinkId = link.Id,
+                billingId = link.BillingId,
+                status = HospitalPaymentLink.StatusTerminationRequested,
+                gatewayStatus = inspection.GatewayLinkStatus,
+                terminationRequested = true,
+                requiresReconciliation = true,
+                reservationReleased = false,
+                paymentConfirmed = false,
+                paidAmount = bal?.AlreadyPaid,
+                outstandingAmount = bal?.Outstanding,
+                reservedAmount = bal?.TotalReserved,
+                availableAmount = bal?.Available,
+                message = inspection.ConflictMessage ?? "Cashfree cancellation is still processing. Reservation retained until confirmed."
+            });
+        }
+
+        if (inspection.State == HospitalCashfreeGatewayService.LinkRecoveryState.HasPendingOrUncertainPayment)
+        {
+            await UpdateLinkInFlightStateAsync(
+                hospitalId, link, HospitalPaymentLink.StatusPending,
+                inspection.GatewayLinkStatus, null, null, null, inspection.ConflictMessage, ct);
+            var (bal, _) = await LoadInvoiceBalanceSnapshotAsync(hospitalId, link.BillingId, ct);
+            return new ConflictObjectResult(new
+            {
+                code = "LINK_PAYMENT_PENDING",
+                paymentLinkId = link.Id,
+                billingId = link.BillingId,
+                status = HospitalPaymentLink.StatusPending,
+                gatewayStatus = inspection.GatewayLinkStatus,
+                requiresReconciliation = true,
+                reservationReleased = false,
+                paymentConfirmed = false,
+                paidAmount = bal?.AlreadyPaid,
+                outstandingAmount = bal?.Outstanding,
+                reservedAmount = bal?.TotalReserved,
+                availableAmount = bal?.Available,
+                message = inspection.ConflictMessage ?? "Gateway link has pending or in-flight payment attempts; reservation retained."
+            });
+        }
+
+        await UpdateLinkInFlightStateAsync(
+            hospitalId, link, HospitalPaymentLink.StatusReviewRequired,
+            inspection.GatewayLinkStatus, null, null, null, inspection.ConflictMessage, ct);
+        var (uncertainBal, _) = await LoadInvoiceBalanceSnapshotAsync(hospitalId, link.BillingId, ct);
+        return new ConflictObjectResult(new
+        {
+            code = "LINK_STATE_UNCERTAIN",
+            paymentLinkId = link.Id,
+            billingId = link.BillingId,
+            status = HospitalPaymentLink.StatusReviewRequired,
+            gatewayStatus = inspection.GatewayLinkStatus,
+            requiresReconciliation = true,
+            reservationReleased = false,
+            paymentConfirmed = false,
+            paidAmount = uncertainBal?.AlreadyPaid,
+            outstandingAmount = uncertainBal?.Outstanding,
+            reservedAmount = uncertainBal?.TotalReserved,
+            availableAmount = uncertainBal?.Available,
+            message = inspection.ConflictMessage ?? "Payment link state is uncertain; manual reconciliation required."
+        });
+    }
+
+    private async Task<IActionResult> AllocateLinkPaymentsInternalAsync(
+        int hospitalId,
+        HospitalPaymentLink link,
+        HospitalCashfreeGatewayService.LinkRecoveryInspection inspection,
+        bool finalizeFullPaid,
+        bool conflictOnAlreadyPaidRevoke,
+        CancellationToken ct)
+    {
+        var linkId = link.Id;
+        long? primaryOrderId = link.HospitalPaymentOrderId;
+        string? primaryGatewayOrderId = link.GatewayOrderId;
+        string? primaryGatewayPaymentId = link.GatewayPaymentId;
+        long? primaryTxId = link.HospitalPaymentTransactionId;
+        decimal allocatedTotal = 0m;
+
+        var orderedPayments = inspection.VerifiedPayments
+            .OrderBy(p => p.GatewayOrderId, StringComparer.Ordinal)
+            .ThenBy(p => p.GatewayPaymentId, StringComparer.Ordinal)
+            .ToList();
+
+        foreach (var verified in orderedPayments)
+        {
             long orderId;
             await using (var tx = await _db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct))
             {
@@ -317,21 +676,26 @@ public sealed class HospitalPaymentLinkService
                     .ToListAsync(ct))
                     .Single();
                 await _db.Entry(current).ReloadAsync(ct);
+
                 if (!SameIdentity(link, current) || bill == null || bill.PatientId != link.PatientId ||
-                    bill.BranchId != link.BranchId || Cancelled(bill) || current.Status == "Cancelled" ||
-                    (current.GatewayOrderId != null && current.GatewayOrderId != verified.GatewayOrderId) ||
-                    (current.GatewayPaymentId != null && current.GatewayPaymentId != verified.GatewayPaymentId))
+                    bill.BranchId != link.BranchId || Cancelled(bill))
                     return Error(409, "Link or invoice changed; manual review required.", linkId);
+
+                if (finalizeFullPaid && current.Status is HospitalPaymentLink.StatusCancelled or HospitalPaymentLink.StatusRevoked)
+                {
+                    // Never lose a real successful gateway payment even if cancelled locally earlier:
+                    // continue verification/allocation rather than silently dropping captured funds.
+                }
+
                 var candidates = await _db.HospitalPaymentOrders.AsNoTracking().Where(x =>
                     x.GatewayOrderId == verified.GatewayOrderId || x.GatewayPaymentId == verified.GatewayPaymentId)
                     .Take(2).ToListAsync(ct);
                 if (candidates.Count > 1 || await _db.HospitalPaymentLinks.AnyAsync(x => x.Id != linkId &&
                     (x.GatewayOrderId == verified.GatewayOrderId || x.GatewayPaymentId == verified.GatewayPaymentId), ct))
                     return Error(409, "Conflicting linked payment identity.", linkId);
+
                 if (candidates.Count == 0)
                 {
-                    if (current.HospitalPaymentOrderId.HasValue || current.Status == "Paid")
-                        return Error(409, "Existing order mapping missing.", linkId);
                     var order = new HospitalPaymentOrder
                     {
                         HospitalId = hospitalId,
@@ -354,83 +718,206 @@ public sealed class HospitalPaymentLinkService
                 else
                 {
                     var order = candidates[0];
-                    if (current.HospitalPaymentOrderId != order.Id || order.HospitalId != hospitalId ||
-                        order.BillingId != bill.Id || order.BranchId != bill.BranchId || order.PatientId != bill.PatientId ||
+                    if (order.HospitalId != hospitalId || order.BillingId != bill.Id ||
+                        order.BranchId != bill.BranchId || order.PatientId != bill.PatientId ||
                         order.CashfreeCredentialId != link.CashfreeCredentialId || order.Mode != link.Mode ||
                         order.Currency != "INR" || order.Amount != verified.Amount ||
-                        order.GatewayOrderId != verified.GatewayOrderId || order.CfOrderId != verified.CfOrderId ||
-                        order.GatewayPaymentId != verified.GatewayPaymentId || order.Status is not ("Pending" or "Captured"))
+                        order.GatewayOrderId != verified.GatewayOrderId ||
+                        (!string.IsNullOrWhiteSpace(order.CfOrderId) && order.CfOrderId != verified.CfOrderId) ||
+                        order.Status is not ("Pending" or "Captured"))
                         return Error(409, "Existing order does not belong to this link.", linkId);
                     orderId = order.Id;
                 }
-                current.HospitalPaymentOrderId = orderId;
-                current.GatewayOrderId = verified.GatewayOrderId;
-                current.GatewayPaymentId = verified.GatewayPaymentId;
+
+                current.HospitalPaymentOrderId ??= orderId;
+                current.GatewayOrderId ??= verified.GatewayOrderId;
+                current.GatewayPaymentId ??= verified.GatewayPaymentId;
                 current.UpdatedAtUtc = DateTime.UtcNow;
                 await _db.SaveChangesAsync(ct);
                 await tx.CommitAsync(ct);
             }
+
             _db.ChangeTracker.Clear();
-            // Independent gateway verification and atomic invoice allocation.
             await _allocation.AllocateOrderAsync(hospitalId, orderId, verified.GatewayPaymentId, ct);
             _db.ChangeTracker.Clear();
-            await using var finalTx = await _db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
-            var final = (await _db.HospitalPaymentLinks.FromSqlInterpolated(
-                $"SELECT * FROM HospitalPaymentLinks WHERE Id = {linkId} AND HospitalId = {hospitalId} FOR UPDATE")
-                .ToListAsync(ct))
-                .Single();
-            if (!SameIdentity(link, final) || final.HospitalPaymentOrderId != orderId ||
-                final.GatewayPaymentId != verified.GatewayPaymentId || final.GatewayOrderId != verified.GatewayOrderId ||
-                final.Status == "Cancelled") return Error(409, "Link mapping changed; review required.", linkId);
+
             var captures = await _db.HospitalPaymentTransactions.AsNoTracking().Where(x =>
                 x.GatewayPaymentId == verified.GatewayPaymentId).Take(2).ToListAsync(ct);
             var ledgers = await _db.BillingPaymentTransactions.AsNoTracking().Where(x =>
                 x.PaymentMethod == "Cashfree" && x.ReferenceNumber == verified.GatewayPaymentId).Take(2).ToListAsync(ct);
-            var capturedOrder = await _db.HospitalPaymentOrders.AsNoTracking().SingleAsync(x => x.Id == orderId && x.HospitalId == hospitalId, ct);
+            var capturedOrder = await _db.HospitalPaymentOrders.AsNoTracking()
+                .SingleAsync(x => x.Id == orderId && x.HospitalId == hospitalId, ct);
+
             if (captures.Count != 1 || ledgers.Count != 1 || capturedOrder.Status != "Captured" ||
-                capturedOrder.GatewayPaymentId != verified.GatewayPaymentId || capturedOrder.GatewayOrderId != verified.GatewayOrderId ||
+                capturedOrder.GatewayPaymentId != verified.GatewayPaymentId ||
+                capturedOrder.GatewayOrderId != verified.GatewayOrderId ||
                 capturedOrder.Amount != verified.Amount || capturedOrder.BillingId != link.BillingId ||
                 capturedOrder.BranchId != link.BranchId || capturedOrder.PatientId != link.PatientId ||
                 capturedOrder.Mode != link.Mode || capturedOrder.Currency != "INR" ||
                 capturedOrder.CashfreeCredentialId != link.CashfreeCredentialId)
                 return Error(409, "Allocation not confirmed. Reservation retained.", linkId);
-            var c = captures[0]; var l = ledgers[0];
-            if (c.HospitalId != hospitalId || c.BillingId != link.BillingId || c.HospitalPaymentOrderId != orderId ||
-                c.HospitalPaymentQrId != null || c.PaymentSource != "Order" || c.Status != "Captured" ||
-                c.GatewayOrderId != verified.GatewayOrderId || c.Mode != link.Mode || c.Amount != verified.Amount ||
-                c.BillingPaymentTransactionId != l.Id || l.HospitalId != hospitalId || l.BillingId != link.BillingId ||
-                l.BranchId != link.BranchId || l.Amount != verified.Amount || l.Status != "Paid")
+
+            var cap = captures[0];
+            var led = ledgers[0];
+            if (cap.HospitalId != hospitalId || cap.BillingId != link.BillingId || cap.HospitalPaymentOrderId != orderId ||
+                cap.HospitalPaymentQrId != null || cap.PaymentSource != "Order" || cap.Status != "Captured" ||
+                cap.GatewayOrderId != verified.GatewayOrderId || cap.Mode != link.Mode || cap.Amount != verified.Amount ||
+                cap.BillingPaymentTransactionId != led.Id || led.HospitalId != hospitalId || led.BillingId != link.BillingId ||
+                led.BranchId != link.BranchId || led.Amount != verified.Amount || led.Status != "Paid")
                 return Error(409, "Financial ledger mismatch. Reservation retained.", linkId);
-            final.HospitalPaymentTransactionId = c.Id;
-            final.PaidAmount = verified.Amount;
-            final.PaidAtUtc ??= DateTime.UtcNow;
-            final.Status = HospitalPaymentLink.StatusPaid;
-            final.GatewayStatus = "PAID";
+
+            primaryOrderId ??= orderId;
+            primaryGatewayOrderId ??= verified.GatewayOrderId;
+            primaryGatewayPaymentId ??= verified.GatewayPaymentId;
+            primaryTxId ??= cap.Id;
+            allocatedTotal = decimal.Round(allocatedTotal + verified.Amount, 2, MidpointRounding.AwayFromZero);
+        }
+
+        var isRemainderTerminal = !finalizeFullPaid &&
+            inspection.GatewayLinkStatus is "EXPIRED" or "CANCELLED" or "TERMINATED" &&
+            string.IsNullOrWhiteSpace(inspection.BlockingAttemptStatus);
+
+        string resultingStatus;
+        string resultingGatewayStatus;
+
+        await using (var finalTx = await _db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct))
+        {
+            var final = (await _db.HospitalPaymentLinks.FromSqlInterpolated(
+                $"SELECT * FROM HospitalPaymentLinks WHERE Id = {linkId} AND HospitalId = {hospitalId} FOR UPDATE")
+                .ToListAsync(ct))
+                .Single();
+            await _db.Entry(final).ReloadAsync(ct);
+
+            var now = DateTime.UtcNow;
+            final.HospitalPaymentOrderId ??= primaryOrderId;
+            final.GatewayOrderId ??= primaryGatewayOrderId;
+            final.GatewayPaymentId ??= primaryGatewayPaymentId;
+            final.HospitalPaymentTransactionId ??= primaryTxId;
+            final.CfLinkId ??= inspection.ObservedCfLinkId;
+            final.GatewayPaymentLinkUrl ??= inspection.ObservedUrl;
+            final.PaidAmount = allocatedTotal;
+            final.PaidAtUtc ??= now;
             final.RequiresManualReview = false;
+            final.FailureCode = null;
+            final.FailureReason = null;
             final.ReconciliationNotes = null;
-            final.ReconciledAtUtc = final.UpdatedAtUtc = DateTime.UtcNow;
+            final.LastGatewayCheckAtUtc = now;
+            final.UpdatedAtUtc = now;
+
+            if (finalizeFullPaid || allocatedTotal >= link.Amount!.Value)
+            {
+                final.Status = HospitalPaymentLink.StatusPaid;
+                final.GatewayStatus = "PAID";
+                final.ReconciledAtUtc = now;
+            }
+            else if (isRemainderTerminal)
+            {
+                final.Status = inspection.GatewayLinkStatus == "EXPIRED"
+                    ? HospitalPaymentLink.StatusExpired
+                    : HospitalPaymentLink.StatusCancelled;
+                final.GatewayStatus = inspection.GatewayLinkStatus;
+                final.GatewayCancelledAtUtc ??= now;
+                final.ReconciledAtUtc = now;
+            }
+            else
+            {
+                final.Status = HospitalPaymentLink.StatusPartiallyPaid;
+                final.GatewayStatus = inspection.GatewayLinkStatus;
+            }
+
+            resultingStatus = final.Status;
+            resultingGatewayStatus = final.GatewayStatus ?? "UNKNOWN";
             await _db.SaveChangesAsync(ct);
             await finalTx.CommitAsync(ct);
-            return new OkObjectResult(new
+        }
+
+        _db.ChangeTracker.Clear();
+        var (bal, _) = await LoadInvoiceBalanceSnapshotAsync(hospitalId, link.BillingId, ct);
+
+        if (finalizeFullPaid && conflictOnAlreadyPaidRevoke)
+        {
+            return new ConflictObjectResult(new
             {
+                code = "PAYMENT_RECEIVED_DURING_CANCELLATION",
                 paymentLinkId = linkId,
-                status = "Paid",
+                billingId = link.BillingId,
+                status = HospitalPaymentLink.StatusPaid,
+                gatewayStatus = resultingGatewayStatus,
                 mode = link.Mode,
                 isSandbox = PaymentModePolicy.IsTestMode(link.Mode),
                 paymentConfirmed = true,
+                reconciled = true,
+                cancelled = false,
                 financialAllocationCompleted = true,
                 realPaymentConfirmed = PaymentModePolicy.IsLiveMode(link.Mode),
-                orderId,
-                gatewayPaymentId = verified.GatewayPaymentId
+                reservationReleased = true,
+                orderId = primaryOrderId,
+                gatewayPaymentId = primaryGatewayPaymentId,
+                paidAmount = bal?.AlreadyPaid ?? allocatedTotal,
+                outstandingAmount = bal?.Outstanding,
+                reservedAmount = bal?.TotalReserved,
+                availableAmount = bal?.Available,
+                message = "Payment succeeded before revocation completed and has been reconciled onto the invoice."
             });
         }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
-        catch (Exception ex)
+
+        if (!finalizeFullPaid && !isRemainderTerminal && conflictOnAlreadyPaidRevoke)
         {
-            _db.ChangeTracker.Clear();
-            _logger.LogError(ex, "Hosted link reconciliation uncertain. HospitalId={HospitalId}, LinkId={LinkId}", hospitalId, linkId);
-            return Error(502, "Link reconciliation uncertain. Check existing records before retrying.", linkId);
+            return new ConflictObjectResult(new
+            {
+                code = "PARTIAL_LINK_CANCEL_BLOCKED",
+                paymentLinkId = linkId,
+                billingId = link.BillingId,
+                status = resultingStatus,
+                gatewayStatus = resultingGatewayStatus,
+                mode = link.Mode,
+                isSandbox = PaymentModePolicy.IsTestMode(link.Mode),
+                paymentConfirmed = true,
+                partialPaymentConfirmed = true,
+                partialPaymentPreserved = true,
+                linkPaidAmount = allocatedTotal,
+                reservationReleased = false,
+                orderId = primaryOrderId,
+                gatewayPaymentId = primaryGatewayPaymentId,
+                paidAmount = bal?.AlreadyPaid ?? allocatedTotal,
+                outstandingAmount = bal?.Outstanding,
+                reservedAmount = bal?.TotalReserved,
+                availableAmount = bal?.Available,
+                message = inspection.ConflictMessage ?? "Partial payment reconciled. Remaining balance stays reserved until Cashfree confirms cancellation or expiry."
+            });
         }
+
+        return new OkObjectResult(new
+        {
+            code = finalizeFullPaid
+                ? "LINK_PAID"
+                : isRemainderTerminal ? "PARTIAL_LINK_REMAINDER_CANCELLED" : "LINK_PARTIALLY_PAID",
+            paymentLinkId = linkId,
+            billingId = link.BillingId,
+            status = resultingStatus,
+            gatewayStatus = resultingGatewayStatus,
+            mode = link.Mode,
+            isSandbox = PaymentModePolicy.IsTestMode(link.Mode),
+            paymentConfirmed = true,
+            partialPaymentConfirmed = !finalizeFullPaid,
+            partialPaymentPreserved = !finalizeFullPaid,
+            financialAllocationCompleted = true,
+            realPaymentConfirmed = PaymentModePolicy.IsLiveMode(link.Mode),
+            reservationReleased = finalizeFullPaid || isRemainderTerminal,
+            canRetryPayment = (bal?.Available ?? 0m) > 0m,
+            linkPaidAmount = allocatedTotal,
+            orderId = primaryOrderId,
+            gatewayPaymentId = primaryGatewayPaymentId,
+            paidAmount = bal?.AlreadyPaid ?? allocatedTotal,
+            outstandingAmount = bal?.Outstanding,
+            reservedAmount = bal?.TotalReserved,
+            availableAmount = bal?.Available,
+            message = finalizeFullPaid
+                ? "Payment verified and allocated to invoice."
+                : isRemainderTerminal
+                    ? "Partial payment preserved and remaining unused reservation released."
+                    : "Partial payment verified and allocated. Remaining unpaid link balance stays reserved."
+        });
     }
 
     public async Task<IActionResult> RevokeAsync(int hospitalId, long linkId, int? userId,
@@ -442,54 +929,293 @@ public sealed class HospitalPaymentLinkService
         var link = await _db.HospitalPaymentLinks.AsNoTracking().SingleOrDefaultAsync(x =>
             x.Id == linkId && x.HospitalId == hospitalId, ct);
         if (link == null) return Error(404, "Payment link not found.");
-        if (!ValidLink(link) || link.GatewayIdempotencyKey is null || link.GatewayIdempotencyKey == Guid.Empty ||
-            link.Status == "Paid" || link.HospitalPaymentOrderId.HasValue)
-            return Error(409, "Link requires reconciliation or refund before cancellation.", linkId);
+
         if (!IsFinancialEnvironmentAllowed(link.Mode))
             return Error(409, "Link mode does not match the financial database environment.", linkId);
+
+        if (link.Status is HospitalPaymentLink.StatusCancelled or HospitalPaymentLink.StatusRevoked &&
+            link.IsConfirmedTerminalUnpaid)
+        {
+            var (bal, _) = await LoadInvoiceBalanceSnapshotAsync(hospitalId, link.BillingId, ct);
+            return new OkObjectResult(new
+            {
+                code = "LINK_ALREADY_CANCELLED",
+                paymentLinkId = linkId,
+                billingId = link.BillingId,
+                status = link.Status,
+                gatewayStatus = link.GatewayStatus ?? "CANCELLED",
+                alreadyCancelled = true,
+                paymentConfirmed = false,
+                reservationReleased = true,
+                canRetryPayment = (bal?.Available ?? 0m) > 0m,
+                paidAmount = bal?.AlreadyPaid,
+                outstandingAmount = bal?.Outstanding,
+                reservedAmount = bal?.TotalReserved,
+                availableAmount = bal?.Available,
+                message = "Payment link is already cancelled and its unused reservation has been released."
+            });
+        }
+
+        if (link.Status == HospitalPaymentLink.StatusPaid)
+        {
+            if (!link.IsPaid && ValidLink(link))
+            {
+                var recResult = await ReconcileAsync(hospitalId, linkId, ct);
+                _db.ChangeTracker.Clear();
+                link = await _db.HospitalPaymentLinks.AsNoTracking().SingleAsync(x =>
+                    x.Id == linkId && x.HospitalId == hospitalId, ct);
+                if (!link.IsPaid)
+                    return recResult;
+            }
+            var (bal, _) = await LoadInvoiceBalanceSnapshotAsync(hospitalId, link.BillingId, ct);
+            return new ConflictObjectResult(new
+            {
+                code = "LINK_ALREADY_PAID",
+                paymentLinkId = linkId,
+                billingId = link.BillingId,
+                status = HospitalPaymentLink.StatusPaid,
+                gatewayStatus = link.GatewayStatus ?? "PAID",
+                paymentConfirmed = true,
+                reconciled = true,
+                cancelled = false,
+                reservationReleased = false,
+                paidAmount = bal?.AlreadyPaid ?? link.PaidAmount,
+                outstandingAmount = bal?.Outstanding,
+                reservedAmount = bal?.TotalReserved,
+                availableAmount = bal?.Available,
+                message = "A paid payment link cannot be revoked. Payment has been reconciled onto the invoice."
+            });
+        }
+
+        if (!ValidLink(link))
+            return Error(409, "Link requires merchant identity reconciliation before cancellation.", linkId);
+
+        var idempotencyKey = link.GatewayIdempotencyKey;
+        if (!idempotencyKey.HasValue || idempotencyKey.Value == Guid.Empty)
+            idempotencyKey = await EnsureLinkIdempotencyKeyAsync(hospitalId, linkId, ct);
+        if (!idempotencyKey.HasValue || idempotencyKey.Value == Guid.Empty)
+            return Error(404, "Payment link not found.");
+
+        var allowNotFound = link.Status is HospitalPaymentLink.StatusCreating
+                                or HospitalPaymentLink.StatusFailed
+                                or HospitalPaymentLink.StatusExpired
+                            && link.CfLinkId == null
+                            && !link.GatewayCreatedAtUtc.HasValue;
+
         try
         {
-            var remote = await _gateway.FetchPaymentLinkAsync(hospitalId, link.Mode!, link.GatewayLinkId!, link.CashfreeCredentialId!.Value, ct);
-            if (!MatchesRemote(link, remote)) return Error(409, "Gateway identity mismatch.", linkId);
-            var remoteStatus = Text(remote, "link_status");
-            if (remoteStatus == "EXPIRED")
+            var hash = SHA256.HashData(System.Text.Encoding.UTF8.GetBytes("cancel-link:" + idempotencyKey.Value.ToString("N")));
+            var cancelKey = new Guid(hash.AsSpan(0, 16));
+
+            var outcome = await _gateway.InspectAndCancelPaymentLinkAsync(
+                hospitalId, link.Mode!, link.GatewayLinkId!, link.Amount!.Value,
+                link.CashfreeCredentialId!.Value, cancelKey, ct, allowNotFound, link.CfLinkId);
+
+            if (outcome.State == HospitalCashfreeGatewayService.LinkRecoveryState.Paid)
             {
-                if (!MoneyEquals(remote, "link_amount_paid", 0m))
-                    return Error(409, "Expired payment link shows paid amount; reconcile first.", linkId);
-                if (!await _gateway.AreAllPaymentLinkOrdersUnpaidAsync(
-                        hospitalId, link.Mode!, link.GatewayLinkId!, link.CashfreeCredentialId.Value, ct))
-                    return Error(409, "Expired payment link has pending or paid attempts; reservation retained.", linkId);
-                return await ReleaseUnusedLinkReservationAsync(
-                    hospitalId, link, HospitalPaymentLink.StatusExpired, "EXPIRED", userId, reason, ct);
+                return await AllocateLinkPaymentsInternalAsync(
+                    hospitalId, link, outcome, finalizeFullPaid: true, conflictOnAlreadyPaidRevoke: true, ct: ct);
             }
 
-            // Separate deterministic mutation key; cancellation retries use the same key.
-            var hash = SHA256.HashData(System.Text.Encoding.UTF8.GetBytes("cancel-link:" + link.GatewayIdempotencyKey.Value.ToString("N")));
-            var cancelled = await _gateway.CancelPaymentLinkAsync(hospitalId, link.Mode!, link.GatewayLinkId!,
-                link.CashfreeCredentialId.Value, new Guid(hash.AsSpan(0, 16)), ct);
-            if (!MatchesRemote(link, cancelled) || Text(cancelled, "link_status") != "CANCELLED" ||
-                !MoneyEquals(cancelled, "link_amount_paid", 0m))
-                return Error(409, "Cancellation not confirmed.", linkId);
-            if (!await _gateway.AreAllPaymentLinkOrdersUnpaidAsync(
-                    hospitalId, link.Mode!, link.GatewayLinkId!, link.CashfreeCredentialId.Value, ct))
-                return Error(409, "Gateway cancelled link but linked orders have active or successful attempts. Reservation retained.", linkId);
+            if (outcome.State == HospitalCashfreeGatewayService.LinkRecoveryState.PartiallyPaid)
+            {
+                return await AllocateLinkPaymentsInternalAsync(
+                    hospitalId, link, outcome, finalizeFullPaid: false, conflictOnAlreadyPaidRevoke: true, ct: ct);
+            }
 
-            return await ReleaseUnusedLinkReservationAsync(
-                hospitalId, link, HospitalPaymentLink.StatusCancelled, "CANCELLED", userId, reason, ct);
+            if (outcome.State == HospitalCashfreeGatewayService.LinkRecoveryState.TerminatedOrExpiredUnpaid)
+            {
+                var targetStatus = outcome.GatewayLinkStatus switch
+                {
+                    "EXPIRED" => HospitalPaymentLink.StatusExpired,
+                    "NOT_FOUND" => HospitalPaymentLink.StatusFailed,
+                    _ => HospitalPaymentLink.StatusCancelled
+                };
+                var failureCode = outcome.GatewayLinkStatus == "NOT_FOUND" ? "GATEWAY_LINK_NOT_FOUND" : null;
+                var failureReason = outcome.GatewayLinkStatus == "NOT_FOUND"
+                    ? "Payment link was not created on Cashfree; unused reservation released."
+                    : null;
+                return await ReleaseUnusedLinkReservationAsync(
+                    hospitalId, link, targetStatus, outcome.GatewayLinkStatus,
+                    userId, reason, ct, failureCode: failureCode, failureReason: failureReason);
+            }
+
+            if (outcome.State == HospitalCashfreeGatewayService.LinkRecoveryState.TerminationPending)
+            {
+                await UpdateLinkInFlightStateAsync(
+                    hospitalId, link, HospitalPaymentLink.StatusTerminationRequested,
+                    outcome.GatewayLinkStatus, userId, reason, null, outcome.ConflictMessage, ct);
+                var (bal, _) = await LoadInvoiceBalanceSnapshotAsync(hospitalId, link.BillingId, ct);
+                return new AcceptedResult(string.Empty, new
+                {
+                    code = "LINK_TERMINATION_REQUESTED",
+                    paymentLinkId = linkId,
+                    billingId = link.BillingId,
+                    status = HospitalPaymentLink.StatusTerminationRequested,
+                    gatewayStatus = outcome.GatewayLinkStatus,
+                    terminationRequested = true,
+                    requiresReconciliation = true,
+                    reservationReleased = false,
+                    paymentConfirmed = false,
+                    paidAmount = bal?.AlreadyPaid,
+                    outstandingAmount = bal?.Outstanding,
+                    reservedAmount = bal?.TotalReserved,
+                    availableAmount = bal?.Available,
+                    message = outcome.ConflictMessage ?? "Cashfree cancellation requested. Waiting for confirmation."
+                });
+            }
+
+            if (outcome.State == HospitalCashfreeGatewayService.LinkRecoveryState.HasPendingOrUncertainPayment)
+            {
+                await UpdateLinkInFlightStateAsync(
+                    hospitalId, link, HospitalPaymentLink.StatusPending,
+                    outcome.GatewayLinkStatus, null, null, null, outcome.ConflictMessage, ct);
+                var (bal, _) = await LoadInvoiceBalanceSnapshotAsync(hospitalId, link.BillingId, ct);
+                return new ConflictObjectResult(new
+                {
+                    code = "LINK_PAYMENT_PENDING",
+                    paymentLinkId = linkId,
+                    billingId = link.BillingId,
+                    status = HospitalPaymentLink.StatusPending,
+                    gatewayStatus = outcome.GatewayLinkStatus,
+                    requiresReconciliation = true,
+                    reservationReleased = false,
+                    paymentConfirmed = false,
+                    paidAmount = bal?.AlreadyPaid,
+                    outstandingAmount = bal?.Outstanding,
+                    reservedAmount = bal?.TotalReserved,
+                    availableAmount = bal?.Available,
+                    message = outcome.ConflictMessage ?? "Gateway link has pending or active payment attempts; reservation retained."
+                });
+            }
+
+            var (uncertainBal, _) = await LoadInvoiceBalanceSnapshotAsync(hospitalId, link.BillingId, ct);
+            return new ConflictObjectResult(new
+            {
+                code = "LINK_STATE_UNCERTAIN",
+                paymentLinkId = linkId,
+                billingId = link.BillingId,
+                status = link.Status,
+                gatewayStatus = outcome.GatewayLinkStatus,
+                requiresReconciliation = true,
+                reservationReleased = false,
+                paymentConfirmed = false,
+                paidAmount = uncertainBal?.AlreadyPaid,
+                outstandingAmount = uncertainBal?.Outstanding,
+                reservedAmount = uncertainBal?.TotalReserved,
+                availableAmount = uncertainBal?.Available,
+                message = outcome.ConflictMessage ?? "Cancellation outcome could not be confirmed. Reconcile before retrying."
+            });
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (HospitalCashfreeGatewayService.CashfreeGatewayException cfEx)
+        {
+            _db.ChangeTracker.Clear();
+            await RecordFailureDiagnosticsAsync(hospitalId, linkId, cfEx.GatewayCode, cfEx.GatewayMessage ?? cfEx.Message, ct);
+            var (bal, _) = await LoadInvoiceBalanceSnapshotAsync(hospitalId, link.BillingId, ct);
+            _logger.LogWarning(
+                "Hosted link cancellation gateway error. HospitalId={HospitalId}, LinkId={LinkId}, HttpStatus={HttpStatus}, GatewayCode={GatewayCode}",
+                hospitalId, linkId, cfEx.HttpStatusCode, cfEx.GatewayCode);
+            return new ObjectResult(new
+            {
+                code = cfEx.GatewayCode ?? "CASHFREE_CANCEL_ERROR",
+                message = !string.IsNullOrWhiteSpace(cfEx.GatewayMessage)
+                    ? $"Cashfree cancellation failed ({cfEx.GatewayCode ?? $"HTTP {cfEx.HttpStatusCode}"}): {cfEx.GatewayMessage}"
+                    : "Payment link cancellation failed on Cashfree. Check status before retrying.",
+                paymentLinkId = linkId,
+                billingId = link.BillingId,
+                status = link.Status,
+                gatewayHttpStatus = cfEx.HttpStatusCode,
+                requiresReconciliation = true,
+                reservationReleased = false,
+                paidAmount = bal?.AlreadyPaid,
+                outstandingAmount = bal?.Outstanding,
+                reservedAmount = bal?.TotalReserved,
+                availableAmount = bal?.Available
+            })
+            {
+                StatusCode = cfEx.IsClientRejection ? 422 : 502
+            };
+        }
         catch (InvalidOperationException ex)
         {
             _db.ChangeTracker.Clear();
+            await RecordFailureDiagnosticsAsync(hospitalId, linkId, "LINK_CANCEL_CONFLICT", ex.Message, ct);
             _logger.LogWarning(ex, "Hosted link cancellation rejected. HospitalId={HospitalId}, LinkId={LinkId}", hospitalId, linkId);
-            return Error(409, ex.Message, linkId);
+            return new ConflictObjectResult(new
+            {
+                code = "LINK_CANCEL_REJECTED",
+                message = ex.Message,
+                paymentLinkId = linkId,
+                requiresReconciliation = true,
+                reservationReleased = false
+            });
         }
         catch (Exception ex)
         {
             _db.ChangeTracker.Clear();
+            await RecordFailureDiagnosticsAsync(hospitalId, linkId, "GATEWAY_CANCEL_UNCERTAIN", ex.Message, ct);
             _logger.LogWarning(ex, "Hosted link cancellation uncertain. HospitalId={HospitalId}, LinkId={LinkId}", hospitalId, linkId);
-            return Error(502, "Cancellation uncertain. Reconcile before retrying.", linkId);
+            return new ObjectResult(new
+            {
+                code = "LINK_CANCELLATION_UNCERTAIN",
+                message = "Cancellation uncertain. Reconcile before retrying.",
+                paymentLinkId = linkId,
+                requiresReconciliation = true,
+                reservationReleased = false
+            })
+            { StatusCode = 502 };
         }
+    }
+
+    private async Task UpdateLinkInFlightStateAsync(
+        int hospitalId,
+        HospitalPaymentLink link,
+        string targetStatus,
+        string gatewayStatus,
+        int? userId,
+        string? reason,
+        string? failureCode,
+        string? notes,
+        CancellationToken ct)
+    {
+        await using var tx = await _db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+        var current = (await _db.HospitalPaymentLinks.FromSqlInterpolated(
+            $"SELECT * FROM HospitalPaymentLinks WHERE Id = {link.Id} AND HospitalId = {hospitalId} FOR UPDATE")
+            .ToListAsync(ct))
+            .Single();
+        await _db.Entry(current).ReloadAsync(ct);
+
+        if (!SameIdentity(link, current) || current.Status == HospitalPaymentLink.StatusPaid)
+            return;
+
+        var now = DateTime.UtcNow;
+        if (current.Status != HospitalPaymentLink.StatusPartiallyPaid ||
+            targetStatus == HospitalPaymentLink.StatusTerminationRequested)
+        {
+            current.Status = targetStatus;
+        }
+        current.GatewayStatus = SanitizeText(gatewayStatus, 50);
+        current.LastGatewayCheckAtUtc = now;
+        current.LastReconciliationAttemptAtUtc = now;
+        current.ReconciliationAttemptCount += 1;
+        current.UpdatedAtUtc = now;
+        if (userId.HasValue)
+        {
+            current.RevokedByUserId ??= userId;
+        }
+        if (!string.IsNullOrWhiteSpace(reason))
+            current.RevocationReason ??= SanitizeText(reason, 300);
+        if (!string.IsNullOrWhiteSpace(failureCode))
+            current.FailureCode = SanitizeText(failureCode, 100);
+        if (!string.IsNullOrWhiteSpace(notes))
+            current.ReconciliationNotes = SanitizeText(notes, 1000);
+        if (targetStatus == HospitalPaymentLink.StatusReviewRequired)
+            current.RequiresManualReview = true;
+
+        await _db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
+        _db.Entry(current).State = EntityState.Detached;
     }
 
     private async Task<HospitalPaymentLink?> RecoverCreatedLinkMetadataAsync(
@@ -509,7 +1235,8 @@ public sealed class HospitalPaymentLinkService
             .ToListAsync(ct))
             .Single();
         await _db.Entry(current).ReloadAsync(ct);
-        if (!SameIdentity(link, current) || current.Status != HospitalPaymentLink.StatusCreating)
+        if (!SameIdentity(link, current) ||
+            current.Status is HospitalPaymentLink.StatusPaid or HospitalPaymentLink.StatusCancelled or HospitalPaymentLink.StatusRevoked)
             return null;
 
         var now = DateTime.UtcNow;
@@ -519,16 +1246,22 @@ public sealed class HospitalPaymentLinkService
         current.GatewayExpiresAtUtc = expiry.UtcDateTime;
         current.GatewayCreatedAtUtc ??= now;
         current.Status = HospitalPaymentLink.StatusActive;
+        current.FailureCode = null;
+        current.FailureReason = null;
+        current.RequiresManualReview = false;
         current.LastGatewayCheckAtUtc = now;
         current.UpdatedAtUtc = now;
         await _db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
+        _db.Entry(current).State = EntityState.Detached;
         return current;
     }
 
     private async Task<IActionResult> ReleaseUnusedLinkReservationAsync(
         int hospitalId, HospitalPaymentLink link, string targetStatus, string gatewayStatus,
-        int? userId, string? reason, CancellationToken ct)
+        int? userId, string? reason, CancellationToken ct,
+        string? failureCode = null, string? failureReason = null,
+        int responseStatusCode = 200, string? responseCode = null, string? overrideMessage = null)
     {
         await using var tx = await _db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
         var current = (await _db.HospitalPaymentLinks.FromSqlInterpolated(
@@ -547,9 +1280,17 @@ public sealed class HospitalPaymentLinkService
         current.ReconciledAtUtc = now;
         current.LastGatewayCheckAtUtc = now;
         current.UpdatedAtUtc = now;
-        if (targetStatus == HospitalPaymentLink.StatusCancelled)
+        current.RequiresManualReview = false;
+        if (!string.IsNullOrWhiteSpace(failureCode))
+            current.FailureCode = SanitizeText(failureCode, 100);
+        if (!string.IsNullOrWhiteSpace(failureReason))
+            current.FailureReason = SanitizeText(failureReason, 1000);
+        if (targetStatus is HospitalPaymentLink.StatusCancelled or HospitalPaymentLink.StatusRevoked or HospitalPaymentLink.StatusFailed)
         {
             current.GatewayCancelledAtUtc ??= now;
+        }
+        if (targetStatus is HospitalPaymentLink.StatusCancelled or HospitalPaymentLink.StatusRevoked)
+        {
             current.RevokedAtUtc ??= now;
         }
         if (userId.HasValue)
@@ -558,77 +1299,53 @@ public sealed class HospitalPaymentLinkService
             current.RevokedByUserId ??= userId;
         }
         if (!string.IsNullOrWhiteSpace(reason))
-            current.RevocationReason ??= reason;
+            current.RevocationReason ??= SanitizeText(reason, 300);
 
         await _db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
+        _db.Entry(current).State = EntityState.Detached;
 
-        return new OkObjectResult(new
+        var (bal, _) = await LoadInvoiceBalanceSnapshotAsync(hospitalId, link.BillingId, ct);
+        var defaultCode = targetStatus switch
         {
+            HospitalPaymentLink.StatusExpired => "EXPIRED_LINK_RELEASED",
+            HospitalPaymentLink.StatusFailed => "UNCREATED_LINK_RELEASED",
+            _ => "LINK_CANCELLED_RELEASED"
+        };
+        var defaultMessage = targetStatus switch
+        {
+            HospitalPaymentLink.StatusExpired => "Expired payment link verified with no successful payment; reservation released.",
+            HospitalPaymentLink.StatusFailed => "Payment link was confirmed not created on Cashfree; unused reservation released.",
+            _ => "Cancelled payment link verified with no successful payment; reservation released."
+        };
+
+        return new ObjectResult(new
+        {
+            code = responseCode ?? defaultCode,
             paymentLinkId = link.Id,
+            billingId = link.BillingId,
             status = targetStatus,
+            gatewayStatus,
             paymentConfirmed = false,
             reservationReleased = true,
-            message = targetStatus == HospitalPaymentLink.StatusExpired
-                ? "Expired payment link verified with no successful payment; reservation released."
-                : "Cancelled payment link verified with no successful payment; reservation released."
-        });
+            canRetryPayment = (bal?.Available ?? 0m) > 0m,
+            paidAmount = bal?.AlreadyPaid,
+            outstandingAmount = bal?.Outstanding,
+            reservedAmount = bal?.TotalReserved,
+            availableAmount = bal?.Available,
+            message = overrideMessage ?? defaultMessage
+        })
+        {
+            StatusCode = responseStatusCode
+        };
     }
 
-    private async Task<(decimal Paid, decimal Refunded, decimal Orders, decimal Qrs, decimal Links, IActionResult? ErrorResult)>
-        ComputeInvoiceBalanceAsync(int hospitalId, int billingId, CancellationToken ct)
+    private async Task<(HospitalInvoiceBalanceService.InvoiceBalanceSummary? Balance, IActionResult? ErrorResult)>
+        ComputeInvoiceBalanceAsync(int hospitalId, Billing bill, CancellationToken ct)
     {
-        var paid = await _db.BillingPaymentTransactions.AsNoTracking()
-            .Where(x => x.HospitalId == hospitalId && x.BillingId == billingId && x.Status == "Paid")
-            .SumAsync(x => (decimal?)x.Amount, ct) ?? 0m;
-        var refunded = await _db.HospitalPaymentRefunds.AsNoTracking()
-            .Where(x => x.HospitalId == hospitalId && x.BillingId == billingId &&
-                (x.Status == "processed" || x.Status == "SUCCESS"))
-            .SumAsync(x => (decimal?)x.Amount, ct) ?? 0m;
-
-        // Disputed invoices require separate financial review.
-        if (await _db.HospitalPaymentDisputes.AsNoTracking().AnyAsync(x =>
-            x.HospitalId == hospitalId && x.Transaction.BillingId == billingId && x.Status != "Won", ct))
-            return (0m, 0m, 0m, 0m, 0m, Error(409, "Invoice has a dispute requiring review."));
-
-        // Do not release uncertain reservations based on local expiry alone.
-        var orders = await _db.HospitalPaymentOrders.AsNoTracking()
-            .Where(x => x.HospitalId == hospitalId && x.BillingId == billingId &&
-                x.Status != "Captured" && x.Status != "Cancelled")
-            .SumAsync(x => (decimal?)x.Amount, ct) ?? 0m;
-        var qrs = await _db.HospitalPaymentQrs.AsNoTracking()
-            .Where(x => x.HospitalId == hospitalId && x.BillingId == billingId &&
-                (x.Status == "Active" || x.Status == "Creating" || x.Status == "ReviewRequired"))
-            .SumAsync(x => (decimal?)x.Amount, ct) ?? 0m;
-        var linkRows = HospitalPaymentLink.ActiveCashfreeReservations(_db.HospitalPaymentLinks, hospitalId, billingId);
-
-        if (await linkRows.AnyAsync(x => x.Amount == null || x.Amount <= 0m || x.Currency != "INR", ct))
-            return (0m, 0m, 0m, 0m, 0m, Error(409, "Payment link reservation requires reconciliation."));
-
-        var links = await linkRows.SumAsync(x => x.Amount, ct) ?? 0m;
-
-        // A paid link is excluded only after its allocation has been recorded.
-        if (await _db.HospitalPaymentLinks.AsNoTracking().AnyAsync(x =>
-            x.HospitalId == hospitalId && x.BillingId == billingId &&
-            x.Provider == "Cashfree" && x.Status == "Paid" &&
-            (x.Amount == null || x.Amount <= 0m || x.PaidAmount != x.Amount ||
-             x.PaidAtUtc == null || x.HospitalPaymentOrderId == null ||
-             x.HospitalPaymentTransactionId == null || x.GatewayPaymentId == null ||
-             !_db.HospitalPaymentTransactions.Any(t =>
-                t.Id == x.HospitalPaymentTransactionId && t.HospitalId == hospitalId &&
-                t.BillingId == billingId && t.HospitalPaymentOrderId == x.HospitalPaymentOrderId &&
-                t.GatewayPaymentId == x.GatewayPaymentId && t.Status == "Captured" &&
-                t.Mode == x.Mode && t.Amount == x.Amount && _db.BillingPaymentTransactions.Any(l =>
-                    l.Id == t.BillingPaymentTransactionId && l.HospitalId == hospitalId &&
-                    l.BillingId == billingId && l.PaymentMethod == "Cashfree" &&
-                    l.ReferenceNumber == t.GatewayPaymentId && l.Status == "Paid" &&
-                    l.Amount == t.Amount))), ct))
-            return (0m, 0m, 0m, 0m, 0m, Error(409, "Paid payment link requires ledger reconciliation."));
-
-        if (paid < 0 || refunded < 0 || refunded > paid || orders < 0 || qrs < 0 || links < 0)
-            return (0m, 0m, 0m, 0m, 0m, Error(409, "Invoice balances require review."));
-
-        return (paid, refunded, orders, qrs, links, null);
+        var (balance, error) = await _balance.CalculateAsync(
+            hospitalId, bill, failOnOpenDisputes: true, ct);
+        return (balance, error);
     }
 
     private async Task<IActionResult?> PrepareInvoiceBalanceForNewLinkAsync(
@@ -645,21 +1362,18 @@ public sealed class HospitalPaymentLinkService
             !IsFinancialEnvironmentAllowed(merchant.Mode))
             return null;
 
-        bool HasSufficientBalance(decimal paid, decimal refunded, decimal orders, decimal qrs, decimal links)
+        bool HasSufficientBalance(HospitalInvoiceBalanceService.InvoiceBalanceSummary b)
         {
-            var outstanding = Math.Max(0m, bill.TotalAmount - paid + refunded);
-            if (outstanding <= 0m) return true;
-            var available = Math.Round(outstanding - (orders + qrs + links), 2, MidpointRounding.AwayFromZero);
-            return amount.HasValue ? available >= amount.Value : available > 0m;
+            if (b.Outstanding <= 0m) return true;
+            return amount.HasValue ? b.Available >= amount.Value : b.Available > 0m;
         }
 
-        var (paid, refunded, orders, qrs, links, err) =
-            await ComputeInvoiceBalanceAsync(hospitalId, bill.Id, ct);
-        if (err != null || HasSufficientBalance(paid, refunded, orders, qrs, links))
+        var (balance, err) = await ComputeInvoiceBalanceAsync(hospitalId, bill, ct);
+        if (err != null || balance == null || HasSufficientBalance(balance))
             return null;
 
-        // First reconcile any active/creating Cashfree links on this bill to recover
-        // paid links or release expired/cancelled link reservations.
+        // First reconcile any active/creating/expired Cashfree links on this bill to recover
+        // paid links or release expired/cancelled/failed link reservations.
         var candidateLinkIds = await HospitalPaymentLink
             .ActiveCashfreeReservations(_db.HospitalPaymentLinks, hospitalId, bill.Id)
             .Where(x => x.CashfreeCredentialId > 0 && !string.IsNullOrWhiteSpace(x.GatewayLinkId))
@@ -674,9 +1388,8 @@ public sealed class HospitalPaymentLinkService
             _db.ChangeTracker.Clear();
         }
 
-        (paid, refunded, orders, qrs, links, err) =
-            await ComputeInvoiceBalanceAsync(hospitalId, bill.Id, ct);
-        if (err != null || HasSufficientBalance(paid, refunded, orders, qrs, links))
+        (balance, err) = await ComputeInvoiceBalanceAsync(hospitalId, bill, ct);
+        if (err != null || balance == null || HasSufficientBalance(balance))
             return null;
 
         if (_orderService == null)
@@ -750,9 +1463,8 @@ public sealed class HospitalPaymentLinkService
 
             if (amount.HasValue)
             {
-                (paid, refunded, orders, qrs, links, err) =
-                    await ComputeInvoiceBalanceAsync(hospitalId, bill.Id, ct);
-                if (err != null || HasSufficientBalance(paid, refunded, orders, qrs, links))
+                (balance, err) = await ComputeInvoiceBalanceAsync(hospitalId, bill, ct);
+                if (err != null || balance == null || HasSufficientBalance(balance))
                     break;
             }
         }

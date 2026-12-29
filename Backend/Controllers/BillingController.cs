@@ -23,17 +23,23 @@ public class BillingController : ControllerBase
     private readonly NotificationService _notificationService;
     private readonly ILogger<BillingController> _logger;
     private readonly IConfiguration _billingTaxConfiguration;
+    private readonly HospitalInvoiceBalanceService _balanceService;
+    private readonly IServiceProvider? _serviceProvider;
 
     public BillingController(
         AppDbContext context,
         NotificationService notificationService,
         ILogger<BillingController> logger,
-        IConfiguration billingTaxConfiguration)
+        IConfiguration billingTaxConfiguration,
+        HospitalInvoiceBalanceService? balanceService = null,
+        IServiceProvider? serviceProvider = null)
     {
         _context = context;
         _notificationService = notificationService;
         _logger = logger;
         _billingTaxConfiguration = billingTaxConfiguration;
+        _balanceService = balanceService ?? new HospitalInvoiceBalanceService(context);
+        _serviceProvider = serviceProvider;
     }
 
     // Resolve active Admin recipients from the Users table for this hospital.
@@ -1293,6 +1299,13 @@ public class BillingController : ControllerBase
         var pharmacyOnlyError = RestrictPharmacistToPharmacy(bill.BillingType);
         if (pharmacyOnlyError != null) return pharmacyOnlyError;
 
+        var availabilityMap = await _balanceService.CalculateBatchAvailabilityAsync(
+            HospitalId,
+            new[] { (bill.Id, bill.TotalAmount, Math.Max(0m, bill.OutstandingAmount)) });
+        var (reservedAmount, availableAmount) = availabilityMap.TryGetValue(bill.Id, out var availEntry)
+            ? availEntry
+            : (0m, Math.Max(0m, bill.OutstandingAmount));
+
         // Resolve invoice branding from this bill's hospital only.
         // Settings override hospital defaults when a non-empty value is saved.
         var hospital = await _context.Hospitals.AsNoTracking()
@@ -1476,6 +1489,8 @@ public class BillingController : ControllerBase
                 bill.PaidAmount,
                 bill.RefundedAmount,
                 bill.OutstandingAmount,
+                reservedAmount,
+                availableAmount,
                 bill.PaymentMode,
                 bill.Status,
                 bill.CreatedAt,
@@ -1551,6 +1566,8 @@ public class BillingController : ControllerBase
                 bill.PaidAmount,
                 bill.RefundedAmount,
                 bill.OutstandingAmount,
+                reservedAmount,
+                availableAmount,
                 bill.PaymentMode,
                 bill.Status,
                 bill.CreatedAt,
@@ -1605,6 +1622,8 @@ public class BillingController : ControllerBase
             bill.PaidAmount,
             bill.RefundedAmount,
             bill.OutstandingAmount,
+            reservedAmount,
+            availableAmount,
             bill.PaymentMode,
             bill.Status,
             bill.CreatedAt,
@@ -1795,7 +1814,60 @@ public class BillingController : ControllerBase
             })
             .ToListAsync();
 
-        return Ok(bills);
+        var availabilityMap = await _balanceService.CalculateBatchAvailabilityAsync(
+            HospitalId,
+            bills.Select(b => (b.billId, b.totalAmount, b.outstandingAmount)).ToList());
+
+        var enriched = bills.Select(b =>
+        {
+            var (resAmt, availAmt) = availabilityMap.TryGetValue(b.billId, out var a)
+                ? a
+                : (0m, Math.Max(0m, b.outstandingAmount));
+            return new
+            {
+                b.billId,
+                b.billNumber,
+                b.invoiceNumber,
+                b.billingType,
+                b.appointmentId,
+                b.appointmentNumber,
+                b.patientId,
+                b.patientName,
+                b.patientCode,
+                b.patientPhone,
+                b.doctorId,
+                b.doctorName,
+                b.hospitalId,
+                b.branchId,
+                b.consultationCharge,
+                b.labCharge,
+                b.medicineCharge,
+                b.subTotal,
+                b.discountPercentage,
+                b.discountAmount,
+                b.taxableAmount,
+                b.gstPercentage,
+                b.gstAmount,
+                b.taxType,
+                b.cgstPercentage,
+                b.cgstAmount,
+                b.sgstPercentage,
+                b.sgstAmount,
+                b.igstPercentage,
+                b.igstAmount,
+                b.totalAmount,
+                b.paidAmount,
+                b.refundedAmount,
+                b.outstandingAmount,
+                reservedAmount = resAmt,
+                availableAmount = availAmt,
+                b.paymentMode,
+                b.status,
+                b.createdAt
+            };
+        }).ToList();
+
+        return Ok(enriched);
     }
 
     // =====================================================
@@ -2027,7 +2099,60 @@ public class BillingController : ControllerBase
             })
             .ToListAsync();
 
-        return Ok(bills);
+        var availabilityMap = await _balanceService.CalculateBatchAvailabilityAsync(
+            HospitalId,
+            bills.Select(b => (b.billId, b.totalAmount, b.outstandingAmount)).ToList());
+
+        var enriched = bills.Select(b =>
+        {
+            var (resAmt, availAmt) = availabilityMap.TryGetValue(b.billId, out var a)
+                ? a
+                : (0m, Math.Max(0m, b.outstandingAmount));
+            return new
+            {
+                b.billId,
+                b.billNumber,
+                b.invoiceNumber,
+                b.billingType,
+                b.appointmentId,
+                b.appointmentNumber,
+                b.patientId,
+                b.patientName,
+                b.patientCode,
+                b.patientPhone,
+                b.doctorId,
+                b.doctorName,
+                b.hospitalId,
+                b.branchId,
+                b.consultationCharge,
+                b.labCharge,
+                b.medicineCharge,
+                b.subTotal,
+                b.discountPercentage,
+                b.discountAmount,
+                b.taxableAmount,
+                b.gstPercentage,
+                b.gstAmount,
+                b.taxType,
+                b.cgstPercentage,
+                b.cgstAmount,
+                b.sgstPercentage,
+                b.sgstAmount,
+                b.igstPercentage,
+                b.igstAmount,
+                b.totalAmount,
+                b.paidAmount,
+                b.refundedAmount,
+                b.outstandingAmount,
+                reservedAmount = resAmt,
+                availableAmount = availAmt,
+                b.paymentMode,
+                b.status,
+                b.createdAt
+            };
+        }).ToList();
+
+        return Ok(enriched);
     }
 
     // =====================================================
@@ -2628,47 +2753,123 @@ public class BillingController : ControllerBase
 
     // Caller must hold the invoice FOR UPDATE row lock in a serializable transaction.
     // Uncertain gateway attempts remain reserved even after local expiry.
-    private async Task<decimal?> GetReservedPaymentAmountAsync(int billId)
+    // Centralized invoice balance & reservation computation for read endpoints and manual payments.
+
+    private async Task<int> ReconcileEligibleStaleReservationsForBillAsync(
+        Billing bill,
+        bool includeStaleOrders,
+        CancellationToken cancellationToken)
     {
-        var hospitalId = HospitalId;
-        var orders = _context.HospitalPaymentOrders.AsNoTracking().Where(x =>
-            x.HospitalId == hospitalId && x.BillingId == billId &&
-            x.Status != "Captured" && x.Status != "Cancelled");
-        var qrs = _context.HospitalPaymentQrs.AsNoTracking().Where(x =>
-            x.HospitalId == hospitalId && x.BillingId == billId &&
-            (x.Status == "Active" || x.Status == "Creating" || x.Status == "ReviewRequired"));
-        var links = HospitalPaymentLink.ActiveCashfreeReservations(_context.HospitalPaymentLinks, hospitalId, billId);
-        if (await orders.AnyAsync(x => x.Amount <= 0m) ||
-            await qrs.AnyAsync(x => x.Amount <= 0m) ||
-            await links.AnyAsync(x => x.Amount == null || x.Amount <= 0m || x.Currency != "INR"))
-            return null;
-        // Do not trust a terminal captured order without its financial ledger.
-        if (await _context.HospitalPaymentOrders.AsNoTracking().AnyAsync(x =>
-            x.HospitalId == hospitalId && x.BillingId == billId && x.Status == "Captured" &&
-            !_context.HospitalPaymentTransactions.Any(t =>
-                t.HospitalId == hospitalId && t.BillingId == billId &&
-                t.HospitalPaymentOrderId == x.Id && t.GatewayPaymentId == x.GatewayPaymentId &&
-                t.Status == "Captured" && t.Amount == x.Amount &&
-                _context.BillingPaymentTransactions.Any(l => l.Id == t.BillingPaymentTransactionId &&
-                    l.HospitalId == hospitalId && l.BillingId == billId && l.Status == "Paid" &&
-                    l.Amount == t.Amount && l.ReferenceNumber == t.GatewayPaymentId))))
-            return null;
-        if (await _context.HospitalPaymentLinks.AsNoTracking().AnyAsync(x =>
-            x.HospitalId == hospitalId && x.BillingId == billId && x.Provider == "Cashfree" &&
-            x.Status == "Paid" && (x.Amount == null || x.Amount <= 0m || x.PaidAmount == null ||
-                x.PaidAmount != x.Amount || x.PaidAtUtc == null || x.HospitalPaymentOrderId == null ||
-                x.HospitalPaymentTransactionId == null || x.GatewayPaymentId == null ||
-                !_context.HospitalPaymentTransactions.Any(t => t.Id == x.HospitalPaymentTransactionId &&
-                    t.HospitalId == hospitalId && t.BillingId == billId &&
-                    t.HospitalPaymentOrderId == x.HospitalPaymentOrderId &&
-                    t.GatewayPaymentId == x.GatewayPaymentId && t.Status == "Captured" && t.Amount == x.Amount &&
-                    _context.BillingPaymentTransactions.Any(l => l.Id == t.BillingPaymentTransactionId &&
-                        l.HospitalId == hospitalId && l.BillingId == billId && l.Status == "Paid" &&
-                        l.PaymentMethod == "Cashfree" && l.ReferenceNumber == t.GatewayPaymentId && l.Amount == t.Amount)))))
-            return null;
-        return (await orders.SumAsync(x => (decimal?)x.Amount) ?? 0m) +
-               (await qrs.SumAsync(x => (decimal?)x.Amount) ?? 0m) +
-               (await links.SumAsync(x => x.Amount) ?? 0m);
+        var reconciledCount = 0;
+        var now = DateTime.UtcNow;
+
+        if (_serviceProvider?.GetService(typeof(HospitalPaymentLinkService)) is HospitalPaymentLinkService linkService)
+        {
+            var staleLinkIds = await HospitalPaymentLink
+                .ActiveCashfreeReservations(_context.HospitalPaymentLinks, HospitalId, bill.Id)
+                .Where(x => x.CashfreeCredentialId > 0 &&
+                    x.GatewayLinkId != null && x.GatewayLinkId != "" &&
+                    (x.Status == HospitalPaymentLink.StatusCreating ||
+                     x.Status == HospitalPaymentLink.StatusExpired ||
+                     x.Status == HospitalPaymentLink.StatusFailed ||
+                     x.Status == HospitalPaymentLink.StatusReviewRequired ||
+                     (includeStaleOrders && x.Status == HospitalPaymentLink.StatusTerminationRequested) ||
+                     x.ExpiresAtUtc <= now ||
+                     (x.GatewayExpiresAtUtc.HasValue && x.GatewayExpiresAtUtc.Value <= now)))
+                .OrderBy(x => x.Id)
+                .Select(x => x.Id)
+                .ToListAsync(cancellationToken);
+
+            foreach (var linkId in staleLinkIds)
+            {
+                _context.ChangeTracker.Clear();
+                await linkService.ReconcileAsync(HospitalId, linkId, cancellationToken);
+                _context.ChangeTracker.Clear();
+                reconciledCount++;
+            }
+        }
+
+        if (includeStaleOrders &&
+            _serviceProvider?.GetService(typeof(HospitalPaymentOrderService)) is HospitalPaymentOrderService orderService)
+        {
+            var staleOrders = await _context.HospitalPaymentOrders
+                .AsNoTracking()
+                .Where(x => x.HospitalId == HospitalId && x.BillingId == bill.Id &&
+                    x.Status != "Captured" && x.Status != "Cancelled" &&
+                    x.CashfreeCredentialId > 0 &&
+                    x.GatewayOrderId != null && x.GatewayOrderId != "" &&
+                    (x.Status == "Creating" ||
+                     x.Status == "Expired" ||
+                     x.Status == "Failed" ||
+                     x.Status == "TerminationRequested" ||
+                     x.Status == "ReviewRequired" ||
+                     (x.ExpiresAt.HasValue && x.ExpiresAt.Value <= now)))
+                .OrderBy(x => x.Id)
+                .ToListAsync(cancellationToken);
+
+            foreach (var staleOrder in staleOrders)
+            {
+                _context.ChangeTracker.Clear();
+                if (staleOrder.Status == "TerminationRequested")
+                {
+                    await orderService.RecoverTerminationPendingOrderAsync(HospitalId, staleOrder.Id, cancellationToken);
+                }
+                else
+                {
+                    var isQr = (staleOrder.IdempotencyKey != null &&
+                        staleOrder.IdempotencyKey.StartsWith("qr:", StringComparison.OrdinalIgnoreCase)) ||
+                        staleOrder.Status is "QrInitiating" or "QrIssued";
+                    await orderService.ReconcileOrderAsync(
+                        HospitalId, bill, staleOrder, isQr, waitForPayment: false, cancellationToken);
+                }
+                _context.ChangeTracker.Clear();
+                reconciledCount++;
+            }
+        }
+
+        return reconciledCount;
+    }
+
+    [HttpPost("{billId:int}/reconcile-reservations")]
+    public async Task<IActionResult> ReconcileReservations(int billId, CancellationToken cancellationToken)
+    {
+        var scopeError = ValidateScope();
+        if (scopeError != null) return scopeError;
+
+        var bill = await _context.Billings.AsNoTracking()
+            .FirstOrDefaultAsync(x => x.Id == billId && x.HospitalId == HospitalId, cancellationToken);
+        if (bill == null)
+            return NotFound(new { message = "Bill not found." });
+
+        var pharmacyOnlyError = RestrictPharmacistToPharmacy(bill.BillingType);
+        if (pharmacyOnlyError != null) return pharmacyOnlyError;
+        if ((User.IsInRole("Receptionist") || User.IsInRole("Pharmacist")) && bill.BranchId != BranchId)
+            return Forbid();
+
+        var reconciledCount = await ReconcileEligibleStaleReservationsForBillAsync(
+            bill, includeStaleOrders: true, cancellationToken);
+
+        var (balance, balanceError) = await _balanceService.CalculateAsync(
+            HospitalId, bill, failOnOpenDisputes: false, cancellationToken);
+        if (balanceError != null || balance == null)
+            return balanceError ?? Conflict(new { message = "Existing payment reservations or ledgers require reconciliation." });
+
+        return Ok(new
+        {
+            billId = bill.Id,
+            reconciledCount,
+            totalAmount = bill.TotalAmount,
+            paidAmount = balance.AlreadyPaid,
+            outstandingAmount = balance.Outstanding,
+            reservedAmount = balance.TotalReserved,
+            reservedPaymentLinkAmount = balance.LinkReserved,
+            reservedOrderAmount = balance.OrderReserved,
+            availableAmount = balance.Available,
+            hasUnreconciledReservations = balance.HasUnreconciledReservations,
+            message = balance.Available > 0m
+                ? "Reservations reconciled; unreserved balance is available for collection."
+                : "Reservations reconciled."
+        });
     }
 
     [HttpPatch("{billId:int}/payment")]
@@ -2694,6 +2895,24 @@ public class BillingController : ControllerBase
         if (!string.IsNullOrEmpty(reference) && reference.Length > 150)
             return BadRequest(new { message = "Payment notes or reference number must be 150 characters or fewer." });
 
+        var preCheckBill = await _context.Billings.AsNoTracking()
+            .FirstOrDefaultAsync(x => x.Id == billId && x.HospitalId == HospitalId);
+        if (preCheckBill != null)
+        {
+            var prePharmacyError = RestrictPharmacistToPharmacy(preCheckBill.BillingType);
+            if (prePharmacyError != null) return prePharmacyError;
+            if ((User.IsInRole("Receptionist") || User.IsInRole("Pharmacist")) && preCheckBill.BranchId != BranchId)
+                return Forbid();
+
+            var (preBal, _) = await _balanceService.CalculateAsync(HospitalId, preCheckBill, failOnOpenDisputes: false);
+            if (preBal == null || preBal.HasUnreconciledReservations ||
+                preBal.Available <= 0m || (dto.Amount.HasValue && dto.Amount.Value > preBal.Available))
+            {
+                await ReconcileEligibleStaleReservationsForBillAsync(
+                    preCheckBill, includeStaleOrders: false, HttpContext?.RequestAborted ?? CancellationToken.None);
+            }
+        }
+
         // Serialize concurrent payment requests to prevent duplicate ledger entries.
         try
         {
@@ -2716,35 +2935,33 @@ public class BillingController : ControllerBase
             if (bill.Status is "Cancelled" or "Canceled" or "Voided")
                 return Conflict(new { message = "Cancelled or voided invoice cannot accept payment." });
 
-            var alreadyCollected = await _context.BillingPaymentTransactions
-                .Where(x => x.BillingId == bill.Id && x.HospitalId == HospitalId && x.Status == "Paid")
-                .SumAsync(x => (decimal?)x.Amount) ?? 0m;
-            var refunded = await _context.HospitalPaymentRefunds
-                .Where(x => x.BillingId == bill.Id && x.HospitalId == HospitalId && (x.Status == "processed" || x.Status == "SUCCESS"))
-                .SumAsync(x => (decimal?)x.Amount) ?? 0m;
-            var lostDisputes = await _context.HospitalPaymentDisputes.AsNoTracking()
-                .Where(x => x.HospitalId == HospitalId && x.Transaction.BillingId == bill.Id && x.Status == "Lost")
-                .SumAsync(x => (decimal?)x.Amount) ?? 0m;
-            if (alreadyCollected < 0m || refunded < 0m || lostDisputes < 0m || refunded + lostDisputes > alreadyCollected)
+            var (balance, balanceError) = await _balanceService.CalculateAsync(
+                HospitalId, bill, failOnOpenDisputes: false);
+            if (balanceError != null || balance == null)
             {
                 await tx.RollbackAsync();
                 _context.ChangeTracker.Clear();
-                return Conflict(new { message = "Invoice ledger requires reconciliation." });
+                return balanceError ?? Conflict(new { message = "Existing payment reservations or ledgers require reconciliation." });
             }
-            var reserved = await GetReservedPaymentAmountAsync(bill.Id);
-            if (!reserved.HasValue)
-            {
-                await tx.RollbackAsync();
-                _context.ChangeTracker.Clear();
-                return Conflict(new { message = "Existing payment reservations or ledgers require reconciliation." });
-            }
-            var outstanding = Math.Max(0m, bill.TotalAmount - alreadyCollected + refunded + lostDisputes);
-            var available = Math.Max(0m, outstanding - reserved.Value);
+
+            var outstanding = balance.Outstanding;
+            var reserved = balance.TotalReserved;
+            var available = balance.Available;
             if (available <= 0m)
             {
                 await tx.RollbackAsync();
                 _context.ChangeTracker.Clear();
-                return Conflict(new { message = "No unreserved invoice balance is available.", outstandingAmount = outstanding, reservedAmount = reserved.Value, availableAmount = available });
+                return Conflict(new
+                {
+                    code = reserved > 0m ? "INVOICE_BALANCE_RESERVED" : "INVOICE_ALREADY_PAID",
+                    message = "No unreserved invoice balance is available.",
+                    outstandingAmount = outstanding,
+                    reservedAmount = reserved,
+                    reservedPaymentLinkAmount = balance.LinkReserved,
+                    reservedOrderAmount = balance.OrderReserved,
+                    availableAmount = available,
+                    hasUnreconciledReservations = balance.HasUnreconciledReservations
+                });
             }
             var amountToCollect = dto.Amount ?? available;
             if (amountToCollect <= 0m || decimal.Round(amountToCollect, 2) != amountToCollect)
@@ -2757,7 +2974,17 @@ public class BillingController : ControllerBase
             {
                 await tx.RollbackAsync();
                 _context.ChangeTracker.Clear();
-                return Conflict(new { message = "Payment exceeds unreserved balance. Reconcile existing QR, checkout or payment links first.", outstandingAmount = outstanding, reservedAmount = reserved.Value, availableAmount = available });
+                return Conflict(new
+                {
+                    code = "AMOUNT_EXCEEDS_UNRESERVED_BALANCE",
+                    message = "Payment exceeds unreserved balance. Reconcile existing QR, checkout or payment links first.",
+                    outstandingAmount = outstanding,
+                    reservedAmount = reserved,
+                    reservedPaymentLinkAmount = balance.LinkReserved,
+                    reservedOrderAmount = balance.OrderReserved,
+                    availableAmount = available,
+                    hasUnreconciledReservations = balance.HasUnreconciledReservations
+                });
             }
             if (normalizedMethod != "Cash" && !string.IsNullOrEmpty(reference) && await _context.BillingPaymentTransactions.AnyAsync(x =>
                 x.HospitalId == HospitalId && x.PaymentMethod == normalizedMethod && x.ReferenceNumber == reference && x.Status == "Paid"))
@@ -2783,7 +3010,7 @@ public class BillingController : ControllerBase
                 CreatedAt = now
             };
             _context.BillingPaymentTransactions.Add(payment);
-            var newCollected = alreadyCollected + amountToCollect - refunded - lostDisputes;
+            var newCollected = balance.AlreadyPaid + amountToCollect;
             bill.Status = newCollected >= bill.TotalAmount ? "Paid" : "PartiallyPaid";
             bill.PaymentMode = mixed ? "Mixed" : normalizedMethod;
 
@@ -2796,6 +3023,8 @@ public class BillingController : ControllerBase
 
             await _context.SaveChangesAsync();
             await tx.CommitAsync();
+            var newOutstanding = Math.Max(0m, decimal.Round(bill.TotalAmount - newCollected, 2, MidpointRounding.AwayFromZero));
+            var newAvailable = Math.Max(0m, decimal.Round(newOutstanding - reserved, 2, MidpointRounding.AwayFromZero));
             return Ok(new
             {
                 message = "Payment recorded successfully.",
@@ -2805,9 +3034,9 @@ public class BillingController : ControllerBase
                 amount = payment.Amount,
                 totalAmount = bill.TotalAmount,
                 paidAmount = newCollected,
-                outstandingAmount = Math.Max(0m, bill.TotalAmount - newCollected),
-                reservedAmount = reserved.Value,
-                availableAmount = Math.Max(0m, bill.TotalAmount - newCollected - reserved.Value),
+                outstandingAmount = newOutstanding,
+                reservedAmount = reserved,
+                availableAmount = newAvailable,
                 status = bill.Status,
                 paymentMode = bill.PaymentMode,
                 referenceNumber = payment.ReferenceNumber

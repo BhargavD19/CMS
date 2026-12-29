@@ -32,6 +32,8 @@ public sealed class HospitalPaymentOrderService
     private readonly IConfiguration? _configuration;
     private readonly IHostEnvironment? _environment;
     private readonly HospitalPaymentAllocationService? _allocation;
+    private readonly HospitalInvoiceBalanceService _balance;
+    private readonly IServiceProvider? _serviceProvider;
 
     public HospitalPaymentOrderService(
         AppDbContext db,
@@ -39,7 +41,9 @@ public sealed class HospitalPaymentOrderService
         ILogger<HospitalPaymentOrderService> logger,
         IConfiguration? configuration = null,
         IHostEnvironment? environment = null,
-        HospitalPaymentAllocationService? allocation = null)
+        HospitalPaymentAllocationService? allocation = null,
+        HospitalInvoiceBalanceService? balanceService = null,
+        IServiceProvider? serviceProvider = null)
     {
         _db = db;
         _gateway = gateway;
@@ -47,6 +51,8 @@ public sealed class HospitalPaymentOrderService
         _configuration = configuration;
         _environment = environment;
         _allocation = allocation;
+        _balance = balanceService ?? new HospitalInvoiceBalanceService(db);
+        _serviceProvider = serviceProvider;
     }
 
     public Task<IActionResult> CreateAsync(
@@ -290,6 +296,25 @@ public sealed class HospitalPaymentOrderService
             });
         }
 
+        if (qr && !IsQrCapabilityEnabled(hospitalId))
+        {
+            var paymentLinksEnabled =
+                _configuration?.GetValue<bool>("Payments:HospitalPaymentLinks:Enabled") ?? false;
+            return new ObjectResult(new
+            {
+                code = "CASHFREE_QR_CAPABILITY_UNSUPPORTED",
+                capabilityUnsupported = true,
+                supportedMethods = paymentLinksEnabled
+                    ? new[] { "Checkout", "PaymentLink", "Manual" }
+                    : new[] { "Checkout", "Manual" },
+                reservationReleased = false,
+                message = "Cashfree S2S / dynamic UPI QR generation is not enabled for this merchant. Use Cashfree Checkout, Hosted Payment Link, or Manual Payment instead."
+            })
+            {
+                StatusCode = 422
+            };
+        }
+
         if (!PaymentModePolicy.IsValidMode(merchant.Mode))
         {
             return new ConflictObjectResult(new
@@ -310,10 +335,11 @@ public sealed class HospitalPaymentOrderService
         if (!System.Text.RegularExpressions.Regex.IsMatch(phone, "^[0-9]{10}$"))
             return new BadRequestObjectResult(new { message = "Valid 10-digit patient phone is required." });
 
-        for (var attemptPass = 0; attemptPass < 2; attemptPass++)
+        for (var attemptPass = 0; attemptPass < 3; attemptPass++)
         {
             HospitalPaymentOrder order = null!;
             HospitalPaymentOrder? blockingForRecovery = null;
+            var staleLinksToReconcile = new System.Collections.Generic.List<long>();
             decimal charge = 0m;
             decimal available = 0m;
             decimal? blockingRequestedAmount = null;
@@ -461,6 +487,40 @@ public sealed class HospitalPaymentOrderService
                         }
                         else if (attemptPass == 0)
                         {
+                            var nowUtc = DateTime.UtcNow;
+                            var staleCandidates = await HospitalPaymentLink
+                                .ActiveCashfreeReservations(_db.HospitalPaymentLinks, hospitalId, bill.Id)
+                                .Where(x => x.CashfreeCredentialId > 0 &&
+                                    x.GatewayLinkId != null && x.GatewayLinkId != "" &&
+                                    (x.Status == HospitalPaymentLink.StatusCreating ||
+                                     x.Status == HospitalPaymentLink.StatusExpired ||
+                                     x.Status == HospitalPaymentLink.StatusFailed ||
+                                     x.Status == HospitalPaymentLink.StatusTerminationRequested ||
+                                     x.Status == HospitalPaymentLink.StatusReviewRequired ||
+                                     x.ExpiresAtUtc <= nowUtc ||
+                                     (x.GatewayExpiresAtUtc.HasValue && x.GatewayExpiresAtUtc.Value <= nowUtc)))
+                                .OrderBy(x => x.Id)
+                                .Select(x => x.Id)
+                                .ToListAsync(ct);
+
+                            if (staleCandidates.Count > 0 &&
+                                _serviceProvider?.GetService(typeof(HospitalPaymentLinkService)) != null)
+                            {
+                                staleLinksToReconcile.AddRange(staleCandidates);
+                            }
+                            else
+                            {
+                                var blockingOrder = await FindSingleBlockingOrderForReplacementAsync(
+                                    hospitalId, bill, ct);
+                                if (blockingOrder != null)
+                                {
+                                    blockingForRecovery = blockingOrder;
+                                    blockingRequestedAmount = requestedAmount;
+                                }
+                            }
+                        }
+                        else if (attemptPass == 1)
+                        {
                             var blockingOrder = await FindSingleBlockingOrderForReplacementAsync(
                                 hospitalId, bill, ct);
                             if (blockingOrder != null)
@@ -471,19 +531,46 @@ public sealed class HospitalPaymentOrderService
                         }
                     }
 
-                    if (!reusedExistingOrder && blockingForRecovery == null)
+                    if (!reusedExistingOrder && blockingForRecovery == null && staleLinksToReconcile.Count == 0)
                     {
                         if (available <= 0)
                         {
+                            var activeBlockingLink = balance.LinkReserved > 0m
+                                ? await HospitalPaymentLink
+                                    .ActiveCashfreeReservations(_db.HospitalPaymentLinks, hospitalId, bill.Id)
+                                    .OrderByDescending(x => x.CreatedAtUtc)
+                                    .ThenByDescending(x => x.Id)
+                                    .FirstOrDefaultAsync(ct)
+                                : null;
+
                             await reservation.RollbackAsync(CancellationToken.None);
                             _db.ChangeTracker.Clear();
                             return new ConflictObjectResult(new
                             {
-                                message =
-                                    "Invoice has no unreserved outstanding balance.",
+                                code = balance.Outstanding <= 0m
+                                    ? "INVOICE_ALREADY_PAID"
+                                    : activeBlockingLink != null && balance.LinkReserved > 0m
+                                        ? "ACTIVE_PAYMENT_LINK_RESERVING_BALANCE"
+                                        : "NO_UNRESERVED_BALANCE",
+                                message = balance.Outstanding <= 0m
+                                    ? "Invoice has no remaining outstanding balance."
+                                    : "Invoice has no unreserved outstanding balance.",
                                 outstandingAmount = balance.Outstanding,
                                 reservedAmount = balance.TotalReserved,
+                                reservedOrderAmount = balance.OrderReserved,
+                                reservedQrAmount = balance.LegacyQrReserved,
                                 reservedPaymentLinkAmount = balance.LinkReserved,
+                                availableAmount = available,
+                                blockingPaymentLinkId = activeBlockingLink?.Id,
+                                blockingPaymentLinkStatus = activeBlockingLink?.Status,
+                                blockingPaymentLinkAmount = activeBlockingLink?.ReservedBalanceAmount,
+                                canReconcilePaymentLink = activeBlockingLink != null &&
+                                    activeBlockingLink.CashfreeCredentialId > 0 &&
+                                    !string.IsNullOrWhiteSpace(activeBlockingLink.GatewayLinkId),
+                                canRevokePaymentLink = activeBlockingLink != null &&
+                                    activeBlockingLink.CashfreeCredentialId > 0 &&
+                                    !string.IsNullOrWhiteSpace(activeBlockingLink.GatewayLinkId) &&
+                                    activeBlockingLink.Status != HospitalPaymentLink.StatusTerminationRequested,
                                 canVerify = true,
                                 canRetryPayment = false
                             });
@@ -553,7 +640,7 @@ public sealed class HospitalPaymentOrderService
                         }
                     }
 
-                    if (blockingForRecovery != null)
+                    if (blockingForRecovery != null || staleLinksToReconcile.Count > 0)
                     {
                         await reservation.RollbackAsync(CancellationToken.None);
                         _db.ChangeTracker.Clear();
@@ -643,6 +730,21 @@ public sealed class HospitalPaymentOrderService
                 {
                     StatusCode = 500
                 };
+            }
+
+            if (staleLinksToReconcile.Count > 0)
+            {
+                var linkService = _serviceProvider?.GetService(typeof(HospitalPaymentLinkService)) as HospitalPaymentLinkService;
+                if (linkService != null)
+                {
+                    foreach (var staleLinkId in staleLinksToReconcile)
+                    {
+                        _db.ChangeTracker.Clear();
+                        await linkService.ReconcileAsync(hospitalId, staleLinkId, ct);
+                        _db.ChangeTracker.Clear();
+                    }
+                    continue;
+                }
             }
 
             if (blockingForRecovery != null)
@@ -879,6 +981,67 @@ public sealed class HospitalPaymentOrderService
 
                 if (cfEx.IsClientRejection)
                 {
+                    if (qr && IsQrCapabilityRejection(cfEx))
+                    {
+                        var released = false;
+                        if (!reusedExistingOrder && order.Status == "Creating" &&
+                            order.CashfreeCredentialId is > 0 && !string.IsNullOrWhiteSpace(order.GatewayOrderId))
+                        {
+                            try
+                            {
+                                var check = await _gateway.InspectOrderRecoveryAsync(
+                                    hospitalId, order.Mode, order.GatewayOrderId, order.Amount,
+                                    order.CashfreeCredentialId.Value, ct, allowNotFoundOrder: true, order.CfOrderId);
+                                if (check.State == HospitalCashfreeGatewayService.OrderRecoveryState.TerminatedOrExpiredUnpaid)
+                                {
+                                    await _db.HospitalPaymentOrders
+                                        .Where(x => x.Id == order.Id && x.HospitalId == hospitalId &&
+                                            x.Status == "Creating" && x.GatewayPaymentId == null)
+                                        .ExecuteUpdateAsync(setters => setters
+                                            .SetProperty(x => x.Status, "Cancelled"), ct);
+                                    released = true;
+                                }
+                            }
+                            catch (Exception inspectEx)
+                            {
+                                _logger.LogDebug(inspectEx,
+                                    "Could not confirm uncreated order after QR capability rejection. OrderId={OrderId}",
+                                    order.Id);
+                            }
+                        }
+
+                        var paymentLinksEnabled =
+                            _configuration?.GetValue<bool>("Payments:HospitalPaymentLinks:Enabled") ?? false;
+                        return new ObjectResult(new
+                        {
+                            code = "CASHFREE_QR_CAPABILITY_UNSUPPORTED",
+                            capabilityUnsupported = true,
+                            supportedMethods = paymentLinksEnabled
+                                ? new[] { "Checkout", "PaymentLink", "Manual" }
+                                : new[] { "Checkout", "Manual" },
+                            message = !string.IsNullOrWhiteSpace(cfEx.GatewayMessage)
+                                ? $"Direct UPI QR generation is not enabled for this merchant ({cfEx.GatewayMessage}). Use Cashfree Checkout, Hosted Payment Link, or Manual Payment instead."
+                                : "Direct UPI QR generation is not enabled for this merchant. Use Cashfree Checkout, Hosted Payment Link, or Manual Payment instead.",
+                            order.LocalOrderId,
+                            status = released ? "Cancelled" : order.Status,
+                            gatewayHttpStatus = cfEx.HttpStatusCode,
+                            gatewayErrorCode = cfEx.GatewayCode,
+                            gatewayErrorType = cfEx.GatewayType,
+                            gatewayMessage = cfEx.GatewayMessage,
+                            gatewayRequestId = cfEx.GatewayRequestId,
+                            requiresReconciliation = !released,
+                            canCancelOrder = !released,
+                            canVerify = !released,
+                            canResumePayment = false,
+                            canRetryPayment = released,
+                            reservationReleased = released,
+                            paymentConfirmed = false
+                        })
+                        {
+                            StatusCode = 422
+                        };
+                    }
+
                     var updatedStatus = order.Status;
                     if (!reusedExistingOrder && order.Status == "Creating" &&
                         string.IsNullOrWhiteSpace(order.PaymentSessionId) &&
@@ -985,6 +1148,36 @@ public sealed class HospitalPaymentOrderService
         {
             message = "Unable to reserve a fresh payment order. Refresh payment status before retrying."
         });
+    }
+
+    private bool IsQrCapabilityEnabled(int hospitalId)
+    {
+        if (_configuration == null)
+            return true;
+
+        var perHospital = _configuration.GetValue<bool?>($"Payments:Cashfree:HospitalMerchantCapabilities:{hospitalId}:S2SQrEnabled")
+                          ?? _configuration.GetValue<bool?>($"HospitalPayments:Cashfree:HospitalMerchantCapabilities:{hospitalId}:S2SQrEnabled");
+        if (perHospital.HasValue)
+            return perHospital.Value;
+
+        var globalSetting = _configuration.GetValue<bool?>("Payments:Cashfree:S2SQrEnabled")
+                            ?? _configuration.GetValue<bool?>("HospitalPayments:Cashfree:S2SQrEnabled");
+        if (globalSetting.HasValue)
+            return globalSetting.Value;
+
+        return true;
+    }
+
+    private static bool IsQrCapabilityRejection(HospitalCashfreeGatewayService.CashfreeGatewayException cfEx)
+    {
+        var text = $"{cfEx.GatewayCode} {cfEx.GatewayType} {cfEx.GatewayMessage}".ToLowerInvariant();
+        return text.Contains("qr", StringComparison.Ordinal) ||
+               text.Contains("s2s", StringComparison.Ordinal) ||
+               text.Contains("upi", StringComparison.Ordinal) ||
+               text.Contains("payment_method", StringComparison.Ordinal) ||
+               text.Contains("capability", StringComparison.Ordinal) ||
+               text.Contains("not enabled", StringComparison.Ordinal) ||
+               text.Contains("not subscribed", StringComparison.Ordinal);
     }
 
     private sealed record BlockingOrderResolution(bool ReleasedAndCanCreateFresh, IActionResult? Result = null);
@@ -1586,109 +1779,9 @@ public sealed class HospitalPaymentOrderService
     private bool IsFinancialEnvironmentAllowed(string? mode) =>
         PaymentModePolicy.IsFinancialEnvironmentAllowed(_configuration, _db, mode, _environment);
 
-    private sealed record InvoiceBalanceSummary(
-        decimal AlreadyPaid,
-        decimal Outstanding,
-        decimal OrderReserved,
-        decimal LegacyQrReserved,
-        decimal LinkReserved,
-        decimal TotalReserved,
-        decimal Available);
-
-    private async Task<(InvoiceBalanceSummary? Balance, IActionResult? Error)> CalculateInvoiceBalanceAsync(
-        int hospitalId, Billing bill, CancellationToken ct)
-    {
-        var paid = await _db.BillingPaymentTransactions
-            .AsNoTracking()
-            .Where(x =>
-                x.HospitalId == hospitalId &&
-                x.BillingId == bill.Id &&
-                x.Status == "Paid")
-            .SumAsync(x => (decimal?)x.Amount, ct) ?? 0m;
-
-        var refunded = await _db.HospitalPaymentRefunds
-            .AsNoTracking()
-            .Where(x =>
-                x.HospitalId == hospitalId &&
-                x.BillingId == bill.Id &&
-                (x.Status == "processed" || x.Status == "SUCCESS"))
-            .SumAsync(x => (decimal?)x.Amount, ct) ?? 0m;
-
-        var lostDisputes = await _db.HospitalPaymentDisputes.AsNoTracking()
-            .Where(x => x.HospitalId == hospitalId &&
-                x.Transaction.BillingId == bill.Id && x.Status == "Lost")
-            .SumAsync(x => (decimal?)x.Amount, ct) ?? 0m;
-
-        if (paid < 0m || refunded < 0m || lostDisputes < 0m ||
-            refunded + lostDisputes > paid)
-            return (null, new ConflictObjectResult(new { message = "Invoice ledger requires reconciliation." }));
-
-        var alreadyPaid = paid - refunded - lostDisputes;
-
-        var orderReserved = await _db.HospitalPaymentOrders
-            .AsNoTracking()
-            .Where(x =>
-                x.HospitalId == hospitalId &&
-                x.BillingId == bill.Id &&
-                x.Status != "Captured" && x.Status != "Cancelled")
-            .SumAsync(x => (decimal?)x.Amount, ct) ?? 0m;
-
-        // Legacy standalone QR records can still represent outstanding funds.
-        // New order-backed QR attempts never insert a second reservation here.
-        var legacyQrReserved = await _db.HospitalPaymentQrs.AsNoTracking()
-            .Where(x => x.HospitalId == hospitalId && x.BillingId == bill.Id &&
-                (x.Status == "Active" || x.Status == "Creating" || x.Status == "ReviewRequired"))
-            .SumAsync(x => (decimal?)x.Amount, ct) ?? 0m;
-
-        // Hosted payment links reserve invoice funds independently of orders.
-        // Share the exact same reservation filter across orders, links, and cash billing.
-        var linkRows = HospitalPaymentLink.ActiveCashfreeReservations(_db.HospitalPaymentLinks, hospitalId, bill.Id);
-
-        if (await linkRows.AnyAsync(x => x.Amount == null || x.Amount <= 0m ||
-                x.Currency != "INR", ct))
-            return (null, new ConflictObjectResult(new { message = "Payment link reservation requires reconciliation." }));
-
-        var paymentLinkReserved = await linkRows.SumAsync(x => x.Amount, ct) ?? 0m;
-
-        // A paid link is excluded only after its allocation has been recorded.
-        if (await _db.HospitalPaymentLinks.AsNoTracking().AnyAsync(x =>
-            x.HospitalId == hospitalId && x.BillingId == bill.Id &&
-            x.Provider == "Cashfree" && x.Status == "Paid" &&
-            (x.Amount == null || x.Amount <= 0m || x.PaidAmount != x.Amount ||
-             x.PaidAtUtc == null || x.HospitalPaymentOrderId == null ||
-             x.HospitalPaymentTransactionId == null || x.GatewayPaymentId == null ||
-             !_db.HospitalPaymentTransactions.Any(t =>
-                t.Id == x.HospitalPaymentTransactionId && t.HospitalId == hospitalId &&
-                t.BillingId == bill.Id && t.HospitalPaymentOrderId == x.HospitalPaymentOrderId &&
-                t.GatewayPaymentId == x.GatewayPaymentId && t.Status == "Captured" &&
-                t.Amount == x.Amount && _db.BillingPaymentTransactions.Any(l =>
-                    l.Id == t.BillingPaymentTransactionId && l.HospitalId == hospitalId &&
-                    l.BillingId == bill.Id && l.PaymentMethod == "Cashfree" &&
-                    l.ReferenceNumber == t.GatewayPaymentId && l.Status == "Paid" &&
-                    l.Amount == t.Amount))), ct))
-            return (null, new ConflictObjectResult(new { message = "Paid payment link requires ledger reconciliation." }));
-
-        if (orderReserved < 0m || legacyQrReserved < 0m || paymentLinkReserved < 0m)
-            return (null, new ConflictObjectResult(new { message = "Invalid payment reservations require reconciliation." }));
-
-        // Until link-to-order conversion is implemented atomically, count both
-        // unresolved reservations conservatively rather than risk overpayment.
-        var totalReserved = orderReserved + legacyQrReserved + paymentLinkReserved;
-        var outstanding = Math.Max(0m, bill.TotalAmount - alreadyPaid);
-        var available = Math.Round(
-            bill.TotalAmount - alreadyPaid - totalReserved,
-            2,
-            MidpointRounding.AwayFromZero);
-
-        return (new InvoiceBalanceSummary(
-            alreadyPaid,
-            outstanding,
-            orderReserved,
-            legacyQrReserved,
-            paymentLinkReserved,
-            totalReserved,
-            available), null);
-    }
+    private async Task<(HospitalInvoiceBalanceService.InvoiceBalanceSummary? Balance, IActionResult? Error)> CalculateInvoiceBalanceAsync(
+        int hospitalId, Billing bill, CancellationToken ct) =>
+        await _balance.CalculateAsync(hospitalId, bill, failOnOpenDisputes: false, ct);
 
     public sealed record InvoiceAvailabilitySnapshot(
         decimal AlreadyPaid,
@@ -1727,7 +1820,7 @@ public sealed class HospitalPaymentOrderService
             available > 0m), null);
     }
 
-    private async Task<(bool CanRetryPayment, InvoiceBalanceSummary? Balance)> ComputeCanRetryPaymentAsync(
+    private async Task<(bool CanRetryPayment, HospitalInvoiceBalanceService.InvoiceBalanceSummary? Balance)> ComputeCanRetryPaymentAsync(
         int hospitalId,
         Billing bill,
         bool cancelled,
@@ -1778,12 +1871,19 @@ public sealed class HospitalPaymentOrderService
         bool enabled = merchantReady && credentialReady;
         bool paymentLinksEnabled = enabled &&
             (_configuration?.GetValue<bool>("Payments:HospitalPaymentLinks:Enabled") ?? false);
+        bool s2sQrEnabled = enabled && IsQrCapabilityEnabled(hospitalId);
 
-        var supportedMethods = enabled
-            ? (paymentLinksEnabled
-                ? new[] { "qr", "card", "netbanking", "payment_link" }
-                : new[] { "qr", "card", "netbanking" })
-            : Array.Empty<string>();
+        var supportedMethodsList = new System.Collections.Generic.List<string>();
+        if (enabled)
+        {
+            if (s2sQrEnabled)
+                supportedMethodsList.Add("qr");
+            supportedMethodsList.Add("card");
+            supportedMethodsList.Add("netbanking");
+            if (paymentLinksEnabled)
+                supportedMethodsList.Add("payment_link");
+        }
+        var supportedMethods = supportedMethodsList.ToArray();
 
         return new OkObjectResult(new
         {
@@ -1792,6 +1892,7 @@ public sealed class HospitalPaymentOrderService
             mode = merchant?.Mode,
             isSandbox = string.Equals(merchant?.Mode, PaymentModePolicy.TestMode, StringComparison.OrdinalIgnoreCase),
             paymentLinksEnabled,
+            s2sQrEnabled,
             supportedMethods,
             appliesToBillingTypes = new[] { "OP", "Lab", "Pharmacy" }
         });
@@ -1891,19 +1992,26 @@ public sealed class HospitalPaymentOrderService
         {
             var envAllowed = IsFinancialEnvironmentAllowed(x.Mode);
             var canReconcile = envAllowed &&
-                x.CashfreeCredentialId is > 0 &&
-                !string.IsNullOrWhiteSpace(x.GatewayLinkId);
+                ((x.CashfreeCredentialId is > 0 && !string.IsNullOrWhiteSpace(x.GatewayLinkId)) ||
+                 x.Status is HospitalPaymentLink.StatusCreating or HospitalPaymentLink.StatusExpired or HospitalPaymentLink.StatusFailed);
             var canRevoke = canReconcile &&
-                x.GatewayIdempotencyKey is not null &&
-                x.GatewayIdempotencyKey != Guid.Empty &&
                 x.Status != HospitalPaymentLink.StatusPaid &&
-                !x.HospitalPaymentOrderId.HasValue;
+                !x.IsPaid &&
+                x.Status != HospitalPaymentLink.StatusTerminationRequested;
+            var requiresReconciliation =
+                x.Status is HospitalPaymentLink.StatusCreating
+                    or HospitalPaymentLink.StatusTerminationRequested
+                    or HospitalPaymentLink.StatusReviewRequired ||
+                (x.IsExpired && x.ReconciledAtUtc == null) ||
+                (x.Status == HospitalPaymentLink.StatusFailed && x.ReconciledAtUtc == null);
 
             return new
             {
                 paymentLinkId = x.Id,
                 x.GatewayLinkId,
                 x.Amount,
+                paidAmount = x.PaidAmount ?? 0m,
+                reservedAmount = x.ReservedBalanceAmount,
                 x.Currency,
                 x.Mode,
                 x.Status,
@@ -1915,7 +2023,9 @@ public sealed class HospitalPaymentOrderService
                 isSandbox = x.Mode == PaymentModePolicy.TestMode,
                 paymentLinkUrl = x.IsActive ? x.GatewayPaymentLinkUrl : null,
                 canReconcile,
-                canRevoke
+                canRevoke,
+                terminationRequested = x.Status == HospitalPaymentLink.StatusTerminationRequested,
+                requiresReconciliation
             };
         }).ToList();
 
@@ -3089,7 +3199,7 @@ public sealed class HospitalPaymentOrderService
         bool paymentConfirmed,
         bool terminationRequested,
         string message,
-        InvoiceBalanceSummary? refreshedBalance = null) =>
+        HospitalInvoiceBalanceService.InvoiceBalanceSummary? refreshedBalance = null) =>
         new ConflictObjectResult(new
         {
             localOrderId = order.LocalOrderId,
