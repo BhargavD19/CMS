@@ -12,11 +12,15 @@
 **/coverage/
 
 # Environment files and secrets
-
+**/.env
+**/.env.*
 !**/.env.example
+!**/.env.development
+!**/.env.production
 **/appsettings.Development.json
 **/appsettings.*.local.json
 **/secrets.json
+**/docker-compose.override.yml
 
 # Logs and temporary files
 *.log

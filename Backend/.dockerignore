@@ -4,3 +4,10 @@
 .git/
 .env
 **/.env
+.env.*
+**/.env.*
+appsettings.Development.json
+appsettings.*.local.json
+**/appsettings.Development.json
+**/appsettings.*.local.json
+private-data/

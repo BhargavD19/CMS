@@ -16,6 +16,8 @@ using AuthDemo.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Hosting;
 
 namespace AuthDemo.Controllers;
 
@@ -32,19 +34,25 @@ public sealed class HospitalPaymentsController : ControllerBase
     private readonly HospitalPaymentOrderService _orderService;
     private readonly HospitalPaymentAllocationService _allocationService;
     private readonly ILogger<HospitalPaymentsController> _logger;
+    private readonly IConfiguration? _configuration;
+    private readonly IHostEnvironment? _environment;
 
     public HospitalPaymentsController(
         AppDbContext db,
         HospitalCashfreeGatewayService gateway,
         HospitalPaymentOrderService orderService,
         HospitalPaymentAllocationService allocationService,
-        ILogger<HospitalPaymentsController> logger)
+        ILogger<HospitalPaymentsController> logger,
+        IConfiguration? configuration = null,
+        IHostEnvironment? environment = null)
     {
         _db = db;
         _gateway = gateway;
         _orderService = orderService;
         _allocationService = allocationService;
         _logger = logger;
+        _configuration = configuration;
+        _environment = environment;
     }
 
     private int HospitalId =>
@@ -483,7 +491,7 @@ public sealed class HospitalPaymentsController : ControllerBase
         var (availability, _) = isCancelled
             ? await _orderService.GetInvoiceAvailabilityAsync(HospitalId, bill, HttpContext.RequestAborted)
             : (null, null);
-        var envAllowed = PaymentModePolicy.IsFinancialEnvironmentAllowed(null, _db, order.Mode);
+        var envAllowed = PaymentModePolicy.IsFinancialEnvironmentAllowed(_configuration, _db, order.Mode, _environment);
         var canResumePayment = !confirmed && order.Status == "Pending" &&
             !isExpired && !string.IsNullOrWhiteSpace(order.PaymentSessionId) && envAllowed;
         var canCancelOrder = !confirmed && !isCancelled && !isTerminationPending &&

@@ -133,7 +133,8 @@ public sealed class HospitalReconciliationDiscoveryWorker : BackgroundService
         _config.GetValue<bool>("HospitalReconciliationWorker:PaymentLinkRecoveryEnabled");
 
     private async Task DiscoverLinksAsync(AppDbContext db, DateTime cutoff,
-        DateTime cancellationCutoff, int limit, string[] allowedModes, CancellationToken ct)
+        DateTime cancellationCutoff, int limit, string[] allowedModes,
+        MySqlConnection? lockConnection, CancellationToken ct)
     {
         if (!_config.GetValue<bool>("HospitalReconciliationWorker:PaymentLinkRecoveryEnabled"))
             return;
@@ -170,6 +171,11 @@ public sealed class HospitalReconciliationDiscoveryWorker : BackgroundService
             ct.ThrowIfCancellationRequested();
             if (!_config.GetValue<bool>("HospitalReconciliationWorker:Enabled") ||
                 !_config.GetValue<bool>("HospitalReconciliationWorker:PaymentLinkRecoveryEnabled")) break;
+            if (lockConnection != null && lockConnection.State != ConnectionState.Open)
+            {
+                _logger.LogWarning("Reconciliation discovery lease connection dropped during payment link recovery; stopping batch.");
+                break;
+            }
             _linkDiscoveryCursor = link.Id;
             if (!IsModeAllowed(db, link.Mode)) break;
 
@@ -481,7 +487,7 @@ public sealed class HospitalReconciliationDiscoveryWorker : BackgroundService
                 await DiscoverTerminationRequestsAsync(
                     db, cancellationCutoff, limit, allowedModes, lockConnection, ct);
 
-            await DiscoverLinksAsync(db, cutoff, cancellationCutoff, limit, allowedModes, ct);
+            await DiscoverLinksAsync(db, cutoff, cancellationCutoff, limit, allowedModes, lockConnection, ct);
 
             var eligible = db.HospitalPaymentOrders.AsNoTracking()
                 .Where(x => x.CreatedAt <= cutoff && x.CashfreeCredentialId > 0 &&
@@ -507,6 +513,11 @@ public sealed class HospitalReconciliationDiscoveryWorker : BackgroundService
             {
                 ct.ThrowIfCancellationRequested();
                 if (!_config.GetValue<bool>("HospitalReconciliationWorker:Enabled")) break;
+                if (lockConnection != null && lockConnection.State != ConnectionState.Open)
+                {
+                    _logger.LogWarning("Reconciliation discovery lease connection dropped during order discovery; stopping batch.");
+                    break;
+                }
                 _discoveryCursor = order.Id;
                 if (handledTerminationIds.Contains(order.Id)) continue;
                 if (!IsModeAllowed(db, order.Mode)) break;
