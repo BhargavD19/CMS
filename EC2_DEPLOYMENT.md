@@ -9,12 +9,12 @@
 
 ## Configure and start the app
 
-Create `.env` from `.env.example` and set the MySQL host credentials, database name, SSL mode, SMTP email credentials (for OTP/onboarding emails), and a private JWT key of at least 32 characters. The Compose default `DB_HOST=host.docker.internal` resolves to the Docker host using `host-gateway`; change it if your Docker setup uses a different route. Keep `.env` private; it is git-ignored.
+Create `.env` from `.env.example` and set the MySQL host credentials, database name, SSL mode, SMTP email credentials (for OTP/onboarding emails), and a private JWT key of at least 32 characters. The Compose default `DB_HOST=host.docker.internal` resolves to the Docker host using `host-gateway`; change it if your Docker setup uses a different route. Keep `.env` private (`chmod 600 .env`); it is git-ignored and must remain untracked on the server across `git pull` deployments.
 
 Start the frontend and backend:
 
 ```sh
-docker compose up -d --build
+docker compose config --quiet && docker compose up -d --build
 ```
 
 The backend uses the Pomelo EF Core MySQL provider with `MySqlSchemaBehavior.Ignore` so converted tables such as `LabTestMasters` work cleanly without SQL Server schemas, and runs idempotent Cashfree schema synchronization + pending EF migrations at startup. Note that sample rows in `CMSDB_MySQL_Converted.sql` have subscription `EndDate` values in November 2026; renew via `/subscription` (with configured Cashfree merchant credentials) or update active clinic subscription dates in MySQL if needed for testing.
