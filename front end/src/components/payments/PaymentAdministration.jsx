@@ -8,6 +8,7 @@ import {
 import './PaymentAdministration.css';
 import PaymentOperations from './PaymentOperations';
 import { formatUtcDateTimeIST } from '../../utils/dateTimeFormat';
+import { useAppBranding } from '../../config/appBranding';
 
 const label = value => value.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/_/g, ' ');
 const textValue = value => {
@@ -407,6 +408,7 @@ function MerchantSettings({ cms, canEdit, settingsVersion = 0, onModeChange }) {
 }
 
 function Onboarding({ cms, canEdit, selectedMode = 'Test', onUpdated }) {
+  const { appName } = useAppBranding();
   const request = useRequest();
   const [hospitalId, setHospitalId] = useState('');
   const [adminId, setAdminId] = useState('');
@@ -424,7 +426,7 @@ function Onboarding({ cms, canEdit, selectedMode = 'Test', onUpdated }) {
           const response = await api.submitCmsOnboarding();
           onUpdated?.();
           return response;
-        })}>Submit CMS Owner profile</button>
+        })}>Submit {appName} Owner profile</button>
         <button type="button" disabled={request.busy} onClick={() => request.run(api.fetchHospitalOnboardingReviews)}>Load hospital onboarding</button>
         <button type="button" disabled={request.busy} onClick={() => request.run(api.fetchAdminOnboarding)}>Load Admin onboarding</button>
       </>}
@@ -452,7 +454,7 @@ function Onboarding({ cms, canEdit, selectedMode = 'Test', onUpdated }) {
         return response;
       }); }}><fieldset disabled={!canEdit || request.busy}>
         <div className="payment-api-grid">
-          <Field title="Review merchant"><select value={target} onChange={event => { setTarget(event.target.value); setConfirmed(false); }}><option value="hospital">Hospital</option><option value="cms">CMS Owner</option></select></Field>
+          <Field title="Review merchant"><select value={target} onChange={event => { setTarget(event.target.value); setConfirmed(false); }}><option value="hospital">Hospital</option><option value="cms">{appName} Owner</option></select></Field>
           {target === 'hospital' && <RecordId title="Hospital ID" value={hospitalId} onChange={event => { setHospitalId(event.target.value); setConfirmed(false); }} />}
           <Field title="Review result"><select value={review.status} onChange={event => { setReview(current => ({ ...current, status: event.target.value })); setConfirmed(false); }}><option>Approved</option><option>Submitted</option><option>UnderReview</option><option>Rejected</option><option>NotStarted</option></select></Field>
           <Field title="Cashfree merchant account ID"><input value={review.providerMerchantAccountId} onChange={event => setReview(current => ({ ...current, providerMerchantAccountId: event.target.value }))} /></Field>
@@ -523,6 +525,7 @@ function Refunds({ cms, canEdit }) {
 }
 
 function SettlementsAndReports({ cms, canEdit, initialOpen = false }) {
+  const { appName } = useAppBranding();
   const request = useRequest();
   const [filters, setFilters] = useState({ from: '', to: '', mode: 'Test' });
   const [rows, setRows] = useState([]);
@@ -575,7 +578,7 @@ function SettlementsAndReports({ cms, canEdit, initialOpen = false }) {
       {<button type="button" disabled={!canEdit || request.busy || (cms && filters.mode !== 'Live')} onClick={() => request.run(() => cms ? api.syncCmsSettlements(paymentDateQuery(filters)) : api.syncHospitalSettlements(paymentDateQuery(filters, false)))}>Sync settlement payouts</button>}
     </div>
     <section className="payment-workspace-card"><h3>Settlement records</h3><div className="payment-api-grid"><Field title="Settlement page"><input type="number" min="1" value={settlementPage} onChange={event => setSettlementPage(Math.max(1, Number(event.target.value)))} /></Field><RecordId title="Settlement record ID" value={settlementId} onChange={event => setSettlementId(event.target.value)} required={false} /></div><div className="payment-api-actions"><button disabled={request.busy} onClick={() => request.run(() => (cms ? api.fetchCmsSettlements : api.fetchHospitalReconciliationSettlements)({ ...(filters.mode === 'All' ? {} : { mode: filters.mode }), page: settlementPage, pageSize: 25 }))}>Load settlement records</button><button disabled={!canEdit || request.busy || !settlementId} onClick={() => request.run(() => (cms ? api.reconcileCmsSettlement : api.reconcileHospitalSettlement)(positiveRecordId(settlementId, 'Settlement record ID')))}>Compare Cashfree settlement evidence</button></div></section>
-    {!initialOpen && !cms && <><p className="payment-api-muted">Hospital payout sync uses the saved merchant mode. CMS payout sync requires Live mode. Report dates include the full selected days.</p>
+    {!initialOpen && !cms && <><p className="payment-api-muted">Hospital payout sync uses the saved merchant mode. {appName} payout sync requires Live mode. Report dates include the full selected days.</p>
     <button type="button" onClick={template}>Download settlement import template</button>
     <form onSubmit={event => { event.preventDefault(); request.run(async () => {
       if (!confirmed) throw new Error('Confirm the settlement rows before importing.');
@@ -794,6 +797,7 @@ function HospitalReconciliation({ canEdit }) {
 }
 
 function Disputes({ cms, canEdit }) {
+  const { appName } = useAppBranding();
   const request = useRequest();
   const [status, setStatus] = useState('');
   const [page, setPage] = useState(1);
@@ -824,7 +828,7 @@ function Disputes({ cms, canEdit }) {
     })}>Load disputes</button>
     <div className="payment-api-actions"><button disabled={request.busy || page <= 1} onClick={() => { setPage(current => current - 1); request.run(() => (cms ? api.fetchCmsDisputesPaged : api.fetchHospitalDisputesPaged)({ ...(cms ? { mode } : {}), ...(status.trim() ? { status: status.trim() } : {}), page: page - 1, pageSize: 25 })); }}>Previous page</button><span>Page {page}</span><button disabled={request.busy} onClick={() => { setPage(current => current + 1); request.run(() => (cms ? api.fetchCmsDisputesPaged : api.fetchHospitalDisputesPaged)({ ...(cms ? { mode } : {}), ...(status.trim() ? { status: status.trim() } : {}), page: page + 1, pageSize: 25 })); }}>Next page</button>{cms && <button disabled={request.busy} onClick={() => request.run(() => api.fetchCmsDisputeInbox({ mode, page, pageSize: 25 }))}>Load webhook inbox</button>}</div>
     <div className="payment-api-grid"><RecordId title="Dispute ID" value={disputeId} onChange={selectDispute} required={false} disabled={request.busy} /></div>
-    {cms && <section className="payment-workspace-card"><h3>Subscription dispute review</h3><p>Verify the original payment and compare the latest dispute evidence before reviewing eligibility.</p><div className="payment-api-actions"><button disabled={!canEdit || request.busy || !disputeId} onClick={() => request.run(() => api.verifyCmsDisputePayment(positiveRecordId(disputeId, 'Dispute ID')))}>Verify original payment</button><button disabled={!canEdit || request.busy || !disputeId} onClick={() => request.run(() => api.reconcileCmsDispute(positiveRecordId(disputeId, 'Dispute ID')))}>Refresh from Cashfree</button></div><Field title="Dispute action"><select value={action} onChange={event => setAction(event.target.value)}><option>Contest</option><option>Accept</option></select></Field><button disabled={!canEdit || request.busy || !disputeId} onClick={() => request.run(() => api.validateCmsDisputeAction(positiveRecordId(disputeId, 'Dispute ID'), action))}>Check action eligibility</button><p className="payment-api-muted">Evidence submission, contest and acceptance remain unavailable for CMS disputes.</p></section>}
+    {cms && <section className="payment-workspace-card"><h3>Subscription dispute review</h3><p>Verify the original payment and compare the latest dispute evidence before reviewing eligibility.</p><div className="payment-api-actions"><button disabled={!canEdit || request.busy || !disputeId} onClick={() => request.run(() => api.verifyCmsDisputePayment(positiveRecordId(disputeId, 'Dispute ID')))}>Verify original payment</button><button disabled={!canEdit || request.busy || !disputeId} onClick={() => request.run(() => api.reconcileCmsDispute(positiveRecordId(disputeId, 'Dispute ID')))}>Refresh from Cashfree</button></div><Field title="Dispute action"><select value={action} onChange={event => setAction(event.target.value)}><option>Contest</option><option>Accept</option></select></Field><button disabled={!canEdit || request.busy || !disputeId} onClick={() => request.run(() => api.validateCmsDisputeAction(positiveRecordId(disputeId, 'Dispute ID'), action))}>Check action eligibility</button><p className="payment-api-muted">Evidence submission, contest and acceptance remain unavailable for {appName} disputes.</p></section>}
     {!cms && <>
     <form onSubmit={event => { event.preventDefault(); request.run(async () => {
       const id = positiveRecordId(disputeId, 'Dispute ID');
@@ -872,14 +876,15 @@ function Disputes({ cms, canEdit }) {
 }
 
 export default function PaymentAdministration({ scope = 'hospital', canEdit = false, initialSection, settingsOnly = false }) {
+  const { appName } = useAppBranding();
   const cms = scope === 'cms';
   const [section, setSection] = useState(['reports', 'collections', 'recovery', 'disputes', 'operations'].includes(initialSection) ? initialSection : 'merchant');
   const [settingsVersion, setSettingsVersion] = useState(0);
   const [activeSetupMode, setActiveSetupMode] = useState('Test');
   const notifySettingsChanged = () => setSettingsVersion(current => current + 1);
-  return <section className="payment-api-panel" aria-label={cms ? 'CMS payment administration' : 'Hospital payment administration'}>
+  return <section className="payment-api-panel" aria-label={cms ? `${appName} payment administration` : 'Hospital payment administration'}>
     {settingsOnly ? <><h2>Payment Settings</h2><MerchantSettings cms={cms} canEdit={canEdit} settingsVersion={settingsVersion} onModeChange={setActiveSetupMode} /></> : <>
-    <h2>{cms ? 'CMS subscription payments' : 'Payment methods and merchant details'}</h2>
+    <h2>{cms ? `${appName} subscription payments` : 'Payment methods and merchant details'}</h2>
     <p>{cms ? 'Paste your Cashfree App ID and Secret Key in Cashfree merchant configuration below to collect subscription payments. Choose Test mode for sandbox credentials.' : 'Manage merchant payment settings here. Payment history is available on its own tab.'}</p>
     {!canEdit && <p>You have view-only access. Payment changes require the appropriate account permissions.</p>}
     <nav className="payment-workspace-tabs" aria-label="Payment sections">{[['merchant', 'Merchant settings'], ...(!cms ? [['collections', 'Collect payments']] : []), ['reports', 'Revenue & settlements'], ...(!cms ? [['recovery', 'Payment recovery']] : []), ['disputes', 'Disputes'], ['operations', 'More operations']].map(([key, title]) => <button type="button" key={key} aria-pressed={section === key} onClick={() => setSection(key)}>{title}</button>)}</nav>

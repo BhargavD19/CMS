@@ -1,13 +1,14 @@
 import React, { Suspense, lazy, useEffect } from "react";
 import "./App.css";
-import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
+import { BrowserRouter, Routes, Route, Navigate, useLocation } from "react-router-dom";
 import AppLayout from "./layout/AppLayout";
 import "./pages/SUPERADMIN/SuperAdmin.css";
 import "./styles/compact-spacing.css";
 import { ToastProvider } from "./components/ToastProvider";
 import { getRoleSessionToken } from "./profile/sessionProfile";
 import PermissionRoute from "./components/PermissionRoute";
-import { fetchSettings } from "./pages/SUPERADMIN/superAdminApi";
+import { formatAppTitle, loadAppBranding, useAppBranding } from "./config/appBranding";
+import { TermsAndConditionsPage, PrivacyPolicyPage } from "./Legal/LegalPage";
 
 // Pages
 const DoctorApp = lazy(() => import("./doctors/DoctorApp"));
@@ -88,31 +89,61 @@ const PatientRoute = ({ children }) => {
     : <Navigate to="/login/patient" replace />;
 };
 
-function App() {
+function resolveRouteTitle(pathname = "/") {
+  const path = String(pathname || "/").toLowerCase();
+  if (path === "/" || path === "") return "";
+  if (path === "/plans") return "Plans";
+  if (path.startsWith("/subscribe/")) return "Subscription Checkout";
+  if (path.startsWith("/register/clinic-owner")) return "Clinic Registration";
+  if (path === "/terms-and-conditions" || path === "/terms") return "Terms & Conditions";
+  if (path === "/privacy-policy" || path === "/privacy") return "Privacy Policy";
+  if (path === "/login") return "Login";
+  if (path === "/forgot-password") return "Forgot Password";
+  if (path === "/verifyotp") return "Verify OTP";
+  if (path === "/resetpassword") return "Reset Password";
+  if (
+    path.startsWith("/register/patient") ||
+    path.startsWith("/patients/register") ||
+    path.startsWith("/patient/register")
+  ) {
+    return "Patient Registration";
+  }
+  if (path.startsWith("/login/patient") || path.startsWith("/patient/login")) {
+    return "Patient Portal Login";
+  }
+  if (path === "/patient" || path.startsWith("/patient/")) return "Patient Portal";
+  if (path === "/doctor" || path.startsWith("/doctor/")) return "Doctor Portal";
+  if (path === "/reception" || path.startsWith("/reception/")) return "Receptionist Portal";
+  if (path === "/nurse" || path.startsWith("/nurse/")) return "Nurse Portal";
+  if (path === "/lab" || path.startsWith("/lab/")) return "Laboratory Portal";
+  if (path === "/pharmacy" || path.startsWith("/pharmacy/")) return "Pharmacy Portal";
+  if (path === "/superadmin/settings") return "System Settings";
+  if (path === "/superadmin/subscriptions") return "Subscriptions";
+  if (path === "/superadmin" || path.startsWith("/superadmin/")) return "Super Admin Portal";
+  if (path === "/dashboard") return "Hospital Admin Dashboard";
+  return "Portal";
+}
+
+function AppBrandingManager() {
+  const location = useLocation();
+  const { appName } = useAppBranding();
+
   useEffect(() => {
-    let active = true;
-
-    if (!isCurrentUserSuperAdmin()) {
-      return () => {
-        active = false;
-      };
-    }
-
-    fetchSettings()
-      .then((settings) => {
-        const appName = String(settings?.general?.appName || "").trim();
-        if (active && appName) document.title = appName;
-      })
-      .catch(() => {});
-
-    return () => {
-      active = false;
-    };
+    loadAppBranding().catch(() => {});
   }, []);
 
+  useEffect(() => {
+    document.title = formatAppTitle(resolveRouteTitle(location.pathname), appName);
+  }, [appName, location.pathname]);
+
+  return null;
+}
+
+function App() {
   return (
     <ToastProvider>
       <BrowserRouter>
+        <AppBrandingManager />
         <Suspense fallback={<div className="app-route-loading">Loading...</div>}>
           <Routes>
 
@@ -121,6 +152,10 @@ function App() {
         <Route path="/plans" element={<PlansPage />} />
         <Route path="/subscribe/:planId" element={<SubscriptionCheckoutPage />} />
         <Route path="/register/clinic-owner" element={<ClinicOwnerRegistrationPage />} />
+        <Route path="/terms-and-conditions" element={<TermsAndConditionsPage />} />
+        <Route path="/terms" element={<Navigate to="/terms-and-conditions" replace />} />
+        <Route path="/privacy-policy" element={<PrivacyPolicyPage />} />
+        <Route path="/privacy" element={<Navigate to="/privacy-policy" replace />} />
 
         {/* LOGIN */}
         <Route path="/login" element={<AdminLogin />} />

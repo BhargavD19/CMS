@@ -3,6 +3,7 @@ import {
   apiUrl,
   replacePathParams
 } from "../config/api";
+import { getCurrentAppName } from "../config/appBranding";
  
 import {
   getPharmacistToken
@@ -195,7 +196,7 @@ async function requestBackend(
     }
  
     throw new PharmacyApiError(
-      "Unable to connect to the CMS backend. Check the API URL, server availability, and network connection.",
+      `Unable to connect to the ${getCurrentAppName()} backend. Check the API URL, server availability, and network connection.`,
       0
     );
   }

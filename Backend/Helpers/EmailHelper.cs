@@ -41,15 +41,9 @@ public class EmailHelper
             !System.Linq.Enumerable.All(otp, char.IsDigit))
             throw new ArgumentException("A six-digit OTP is required.", nameof(otp));
 
-        var body = $@"
-            <h2>Clinic Management System - Password Verification</h2>
-            <p>Use this one-time code to verify your email and set or reset your password:</p>
-            <h1 style=""letter-spacing:4px"">{WebUtility.HtmlEncode(otp)}</h1>
-            <p>This code expires in <strong>10 minutes</strong>.</p>
-            <p>If you did not request this code, you can ignore this email.</p>
-            <p>Regards,<br/>Clinic Management Team</p>";
-
-        await SendHtmlAsync(toEmail, "Clinic Management System - Password Verification OTP", body);
+        var appName = await ResolveAppNameAsync();
+        var (subject, body) = BuildPasswordVerificationEmail(appName, otp);
+        await SendHtmlAsync(toEmail, subject, body);
     }
 
     public async Task SendAdminRegistrationOtp(string toEmail, string otp)
@@ -58,15 +52,9 @@ public class EmailHelper
             !System.Linq.Enumerable.All(otp, char.IsDigit))
             throw new ArgumentException("A six-digit OTP is required.", nameof(otp));
 
-        var body = $@"
-            <h2>Verify your CMS Admin account</h2>
-            <p>Use this one-time code to verify your email address:</p>
-            <h1 style=""letter-spacing:4px"">{WebUtility.HtmlEncode(otp)}</h1>
-            <p>This code expires in <strong>10 minutes</strong>.</p>
-            <p>If you did not create this account, ignore this email.</p>
-            <p>Regards,<br/>Clinic Management Team</p>";
-
-        await SendHtmlAsync(toEmail, "Verify your CMS Admin account", body);
+        var appName = await ResolveAppNameAsync();
+        var (subject, body) = BuildAdminRegistrationOtpEmail(appName, otp);
+        await SendHtmlAsync(toEmail, subject, body);
     }
 
     public async Task SendAdminCredentials(string toEmail, string tempPassword)
@@ -74,23 +62,10 @@ public class EmailHelper
         if (string.IsNullOrWhiteSpace(tempPassword))
             throw new ArgumentException("Temporary password is required.", nameof(tempPassword));
 
+        var appName = await ResolveAppNameAsync();
         var loginUrl = FirstNonEmpty("App:AdminLoginUrl", "Smtp:AdminLoginUrl");
-        var loginLine = Uri.TryCreate(loginUrl, UriKind.Absolute, out var parsedUrl) &&
-                        (parsedUrl.Scheme == Uri.UriSchemeHttps || parsedUrl.Scheme == Uri.UriSchemeHttp)
-            ? $"<p>Login page: <a href=\"{WebUtility.HtmlEncode(parsedUrl.AbsoluteUri)}\">{WebUtility.HtmlEncode(parsedUrl.AbsoluteUri)}</a></p>"
-            : string.Empty;
-
-        var body = $@"
-            <h2>Welcome to Clinic Management System</h2>
-            <p>Your Admin account has been created successfully.</p>
-            <p><strong>Email:</strong> {WebUtility.HtmlEncode(toEmail)}</p>
-            <p><strong>Temporary Password:</strong> {WebUtility.HtmlEncode(tempPassword)}</p>
-            {loginLine}
-            <p>Please log in and change your password immediately.</p>
-            <p>If you did not expect this account, contact your administrator.</p>
-            <p>Regards,<br/>Clinic Management Team</p>";
-
-        await SendHtmlAsync(toEmail, "Welcome to Clinic Management System", body);
+        var (subject, body) = BuildAdminCredentialsEmail(appName, toEmail, tempPassword, loginUrl);
+        await SendHtmlAsync(toEmail, subject, body);
     }
 
     public async Task SendStaffCredentials(
@@ -99,16 +74,104 @@ public class EmailHelper
         if (string.IsNullOrWhiteSpace(temporaryPassword))
             throw new ArgumentException("Temporary password is required.", nameof(temporaryPassword));
 
+        var appName = await ResolveAppNameAsync();
+        var (subject, body) = BuildStaffCredentialsEmail(appName, toEmail, name, role, temporaryPassword);
+        await SendHtmlAsync(toEmail, subject, body);
+    }
+
+    public static (string Subject, string HtmlBody) BuildPasswordVerificationEmail(string? appName, string otp)
+    {
+        var brand = AppBrandingHelper.ResolvePublicAppName(appName);
+        var safeBrand = WebUtility.HtmlEncode(brand);
         var body = $@"
-            <h2>Welcome to Clinic Management System</h2>
+            <h2>{safeBrand} - Password Verification</h2>
+            <p>Use this one-time code to verify your email and set or reset your password:</p>
+            <h1 style=""letter-spacing:4px"">{WebUtility.HtmlEncode(otp)}</h1>
+            <p>This code expires in <strong>10 minutes</strong>.</p>
+            <p>If you did not request this code, you can ignore this email.</p>
+            <p>Regards,<br/>{safeBrand} Team</p>";
+
+        return ($"{brand} - Password Verification OTP", body);
+    }
+
+    public static (string Subject, string HtmlBody) BuildAdminRegistrationOtpEmail(string? appName, string otp)
+    {
+        var brand = AppBrandingHelper.ResolvePublicAppName(appName);
+        var safeBrand = WebUtility.HtmlEncode(brand);
+        var body = $@"
+            <h2>Verify your {safeBrand} Admin account</h2>
+            <p>Use this one-time code to verify your email address:</p>
+            <h1 style=""letter-spacing:4px"">{WebUtility.HtmlEncode(otp)}</h1>
+            <p>This code expires in <strong>10 minutes</strong>.</p>
+            <p>If you did not create this account, ignore this email.</p>
+            <p>Regards,<br/>{safeBrand} Team</p>";
+
+        return ($"Verify your {brand} Admin account", body);
+    }
+
+    public static (string Subject, string HtmlBody) BuildAdminCredentialsEmail(
+        string? appName,
+        string toEmail,
+        string tempPassword,
+        string? loginUrl)
+    {
+        var brand = AppBrandingHelper.ResolvePublicAppName(appName);
+        var safeBrand = WebUtility.HtmlEncode(brand);
+        var loginLine = Uri.TryCreate(loginUrl, UriKind.Absolute, out var parsedUrl) &&
+                        (parsedUrl.Scheme == Uri.UriSchemeHttps || parsedUrl.Scheme == Uri.UriSchemeHttp)
+            ? $"<p>Login page: <a href=\"{WebUtility.HtmlEncode(parsedUrl.AbsoluteUri)}\">{WebUtility.HtmlEncode(parsedUrl.AbsoluteUri)}</a></p>"
+            : string.Empty;
+
+        var body = $@"
+            <h2>Welcome to {safeBrand}</h2>
+            <p>Your Admin account has been created successfully.</p>
+            <p><strong>Email:</strong> {WebUtility.HtmlEncode(toEmail)}</p>
+            <p><strong>Temporary Password:</strong> {WebUtility.HtmlEncode(tempPassword)}</p>
+            {loginLine}
+            <p>Please log in and change your password immediately.</p>
+            <p>If you did not expect this account, contact your administrator.</p>
+            <p>Regards,<br/>{safeBrand} Team</p>";
+
+        return ($"Welcome to {brand}", body);
+    }
+
+    public static (string Subject, string HtmlBody) BuildStaffCredentialsEmail(
+        string? appName,
+        string toEmail,
+        string name,
+        string role,
+        string temporaryPassword)
+    {
+        var brand = AppBrandingHelper.ResolvePublicAppName(appName);
+        var safeBrand = WebUtility.HtmlEncode(brand);
+        var body = $@"
+            <h2>Welcome to {safeBrand}</h2>
             <p>Dear {WebUtility.HtmlEncode(name)},</p>
             <p>Your <strong>{WebUtility.HtmlEncode(role)}</strong> account has been created successfully.</p>
             <p><strong>Email:</strong> {WebUtility.HtmlEncode(toEmail)}</p>
             <p><strong>Temporary Password:</strong> {WebUtility.HtmlEncode(temporaryPassword)}</p>
             <p>Please log in and change your password immediately.</p>
-            <p>Regards,<br/>Clinic Management Team</p>";
+            <p>Regards,<br/>{safeBrand} Team</p>";
 
-        await SendHtmlAsync(toEmail, $"{role} account created - Clinic Management System", body);
+        return ($"{role} account created - {brand}", body);
+    }
+
+    private async Task<string> ResolveAppNameAsync()
+    {
+        if (_scopeFactory == null)
+            return AppBrandingHelper.DefaultApplicationName;
+
+        try
+        {
+            using var scope = _scopeFactory.CreateScope();
+            var db = scope.ServiceProvider.GetService<AppDbContext>();
+            return await AppBrandingHelper.ResolveAppNameAsync(db);
+        }
+        catch (Exception ex)
+        {
+            _logger?.LogWarning(ex, "Unable to load application name from Settings; using default branding.");
+            return AppBrandingHelper.DefaultApplicationName;
+        }
     }
 
     public async Task SendAppointmentConfirmation(
@@ -234,7 +297,7 @@ public class EmailHelper
         var host = FirstNonEmpty("Smtp:Host", "EmailSettings:Host");
         var portText = FirstNonEmpty("Smtp:Port", "EmailSettings:Port");
         var fromEmail = FirstNonEmpty("Smtp:FromEmail", "EmailSettings:FromEmail", "EmailSettings:Email") ?? username;
-        var fromName = FirstNonEmpty("Smtp:FromName", "EmailSettings:FromName") ?? "Clinic Management System";
+        var fromName = FirstNonEmpty("Smtp:FromName", "EmailSettings:FromName") ?? await ResolveAppNameAsync();
 
         // Fall back to SuperAdmin-configured Email Settings in the database when
         // SMTP credentials are not supplied via environment variables / appsettings.
@@ -272,7 +335,7 @@ public class EmailHelper
                         fromEmail = username;
                     if (string.IsNullOrWhiteSpace(FirstNonEmpty("Smtp:FromName", "EmailSettings:FromName")) &&
                         !string.IsNullOrWhiteSpace(dbSetting.SenderName))
-                        fromName = dbSetting.SenderName.Trim();
+                        fromName = AppBrandingHelper.ResolvePublicAppName(dbSetting.SenderName);
                 }
             }
         }

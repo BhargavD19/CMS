@@ -450,7 +450,7 @@ export const createApiFetch = (fetchImpl, context = globalThis.window) => {
     const isPublic = publicAuthPaths.has(relativePath) || relativePath.startsWith("/api/public/") ||
       (method === "GET" && (
         relativePath.startsWith("/api/location/pincode/") ||
-        ["/api/subscriptions/public/plans", "/api/subscriptions/payment-methods"].includes(relativePath)
+        ["/api/subscriptions/public/plans", "/api/subscriptions/payment-methods", "/api/settings/public"].includes(relativePath)
       ));
     if (isPublic) {
       headers.delete("Authorization");

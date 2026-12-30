@@ -1,4 +1,5 @@
 import { apiUrl, getApiSessionToken, PAYMENT_API_CONTRACTS, readJwtClaims, readJwtRole } from '../config/api';
+import { getCurrentAppName } from '../config/appBranding';
 
 export const unwrapPaymentData = value => {
   let result = value;
@@ -137,7 +138,7 @@ export const createPaymentApiClient = ({ url, getToken, fetchImpl = (input, init
     if (value == null || String(value).trim() === '') throw new Error(`${name} is required.`);
     return encodeURIComponent(String(value));
   });
-  if (operation === 'POST cms/payments/reports/settlements/sync' && query.mode !== 'Live') throw new Error('CMS settlement sync requires Live mode.');
+  if (operation === 'POST cms/payments/reports/settlements/sync' && query.mode !== 'Live') throw new Error(`${getCurrentAppName()} settlement sync requires Live mode.`);
   const search = new URLSearchParams();
   for (const [name, value] of Object.entries(query)) {
     if (!contract.query.includes(name)) throw new Error(`Unsupported query parameter: ${name}`);

@@ -3,6 +3,7 @@ import { useNavigate, Link, useLocation } from 'react-router-dom';
 import clinicBg from '../assests/clinic-bg.jpg';
 import './styles/Auth.css';
 import { apiUrl } from '../config/api';
+import { useAppBranding } from '../config/appBranding';
 import { useToast } from '../components/ToastProvider';
 import { validateStrongPassword } from '../utils/validation';
 
@@ -55,6 +56,7 @@ const resetPasswordRequestBodies = (email, token, password, confirmPassword) => 
 
 const ResetPassword = () => {
   const toast = useToast();
+  const { appName } = useAppBranding();
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showNewPassword, setShowNewPassword] = useState(false);
@@ -249,7 +251,7 @@ const ResetPassword = () => {
         </Link>
 
         <div className="auth-footer">
-          © {new Date().getFullYear()} CMS • Secure Admin Access
+          © {new Date().getFullYear()} {appName} • Secure Admin Access
         </div>
       </div>
     </div>

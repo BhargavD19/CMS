@@ -8,6 +8,7 @@ import PaymentAdministration from "../../../components/payments/PaymentAdministr
 import { useToast } from "../../../components/ToastProvider";
 import { formatIndianCurrency } from "../../../utils/format";
 import { fetchAdmins } from "../superAdminApi";
+import { useAppBranding } from "../../../config/appBranding";
 import {
   formatPurchasedModules,
   createAdminSubscriptionPlan,
@@ -50,6 +51,7 @@ const getAdminRows = (admins = [], users = []) => {
 };
 
 function Subscriptions() {
+  const { appName } = useAppBranding();
   const [searchParams, setSearchParams] = useSearchParams();
   const showPayments = searchParams.get("tab") === "payments";
   const changeSection = (payments) => setSearchParams((current) => {
@@ -362,7 +364,7 @@ function Subscriptions() {
       <Header title="Subscriptions & Renewals" />
       <nav className="payment-workspace-tabs" aria-label="Subscription sections">
         <button type="button" aria-pressed={!showPayments} onClick={() => changeSection(false)}>Plans &amp; subscriptions</button>
-        <button type="button" aria-pressed={showPayments} onClick={() => changeSection(true)}>CMS subscription payments</button>
+        <button type="button" aria-pressed={showPayments} onClick={() => changeSection(true)}>{appName} subscription payments</button>
       </nav>
       {showPayments ? <PaymentAdministration scope="cms" canEdit /> : <>
       {error ? <div className="sa-state sa-state--error" role="alert">{error}</div> : null}

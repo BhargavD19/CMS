@@ -1,4 +1,5 @@
 import { apiUrl, cacheGlobalSettings, getApiSessionToken, readJwtClaims, readJwtRole } from "../../config/api";
+import { DEFAULT_APP_NAME, setAppBrandingName } from "../../config/appBranding";
 import { formatUtcDateTimeIST } from "../../utils/dateTimeFormat";
 import {
   getRevenueBreakdown as getSharedRevenueBreakdown,
@@ -2057,7 +2058,7 @@ const buildUserPayload = (user = {}, { includeBlankPassword = true } = {}) => {
 };
 
 const defaultSettingsPayload = {
-  appName: "CMS Platform",
+  appName: DEFAULT_APP_NAME,
   timezone: "Asia/Kolkata",
   currency: "INR",
   status: "Enabled",
@@ -3335,7 +3336,7 @@ export const updateUserStatus = async (id, status) => {
 
 export const fetchSettings = async () => {
   const settings = normalizeSettings(await superAdminRequest(SUPER_ADMIN_API.settings));
-
+  setAppBrandingName(settings?.general?.appName);
   return cacheGlobalSettings(settings);
 };
 
@@ -3378,6 +3379,12 @@ export const updateGeneralSettings = async (settings) => {
     SUPER_ADMIN_API.settingsGeneral,
     buildGeneralSettingsPayload(settings)
   );
+  const updatedAppName = String(
+    settings?.appName ?? result?.general?.appName ?? result?.appName ?? ""
+  ).trim();
+  if (updatedAppName) {
+    setAppBrandingName(updatedAppName);
+  }
   recordSuperAdminActivity("Updated general settings", "Settings", "General platform settings");
   return result;
 };

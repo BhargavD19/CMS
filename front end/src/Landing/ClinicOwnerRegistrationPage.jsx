@@ -2,15 +2,17 @@ import React from "react";
 import { Link } from "react-router-dom";
 import { ArrowLeft, HeartPulse } from "lucide-react";
 import AdminRegistration from "../components/payments/AdminRegistration";
+import { useAppBranding } from "../config/appBranding";
 import "./LandingPage.css";
 
 export default function ClinicOwnerRegistrationPage() {
+  const { appName } = useAppBranding();
   return (
     <main className="landing-page clinic-owner-registration-page">
       <header className="landing-nav" aria-label="Registration navigation">
         <Link className="landing-brand" to="/">
           <span className="landing-brand-mark"><HeartPulse size={24} strokeWidth={2.5} /></span>
-          <span className="landing-brand-text"><strong>CMS</strong><small>Care Management System</small></span>
+          <span className="landing-brand-text"><strong>{appName}</strong></span>
         </Link>
         <Link to="/" className="landing-nav-link"><ArrowLeft size={16} /> Home</Link>
       </header>

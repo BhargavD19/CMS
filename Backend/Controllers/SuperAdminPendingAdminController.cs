@@ -591,7 +591,11 @@ public class SuperAdminPendingAdminController : ControllerBase
         var fromEmail = _configuration["Smtp:FromEmail"] ?? username;
         if (isSandbox && !string.Equals(adminEmail, username, StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("Sandbox credential emails are restricted to the configured SMTP test account.");
-        var fromName = _configuration["Smtp:FromName"] ?? "CMS Support";
+        var appName = await AuthDemo.Helpers.AppBrandingHelper.ResolveAppNameAsync(_context);
+        var configuredFromName = _configuration["Smtp:FromName"];
+        var fromName = !string.IsNullOrWhiteSpace(configuredFromName)
+            ? configuredFromName
+            : $"{appName} Support";
         var enableSslValue = _configuration["Smtp:EnableSsl"];
 
         if (string.IsNullOrWhiteSpace(host) ||
@@ -613,6 +617,7 @@ public class SuperAdminPendingAdminController : ControllerBase
         var loginUrl = _configuration["App:AdminLoginUrl"]
             ?? "http://localhost:3000/login";
 
+        var safeAppName = WebUtility.HtmlEncode(appName);
         var safeName = WebUtility.HtmlEncode(adminName);
         var safeEmail = WebUtility.HtmlEncode(adminEmail);
         var safePassword = WebUtility.HtmlEncode(temporaryPassword);
@@ -622,20 +627,20 @@ public class SuperAdminPendingAdminController : ControllerBase
         using var message = new MailMessage
         {
             From = new MailAddress(fromEmail, fromName),
-            Subject = isSandbox ? "TEST - Your CMS Admin account is ready" : "Your CMS Admin account is ready",
+            Subject = isSandbox ? $"TEST - Your {appName} Admin account is ready" : $"Your {appName} Admin account is ready",
             IsBodyHtml = true,
             Body = $@"
 <!doctype html>
 <html>
 <body style=""font-family:Arial,sans-serif;color:#222;line-height:1.6"">
-  <h2>Welcome to CMS, {safeName}</h2>
+  <h2>Welcome to {safeAppName}, {safeName}</h2>
   <p>Your Admin account has been created.</p>
   {(isSandbox ? "<p><strong>TEST ACCOUNT:</strong> Sandbox payment; no real money was collected.</p>" : "")}
   <p><strong>Login email:</strong> {safeEmail}</p>
   <p><strong>Temporary password:</strong>
     <span style=""font-family:monospace;font-size:16px"">{safePassword}</span>
   </p>
-  <p><a href=""{safeLoginUrl}"">Open the CMS login page</a></p>
+  <p><a href=""{safeLoginUrl}"">Open the {safeAppName} login page</a></p>
   <p><strong>Important:</strong> Sign in with the temporary password and change it immediately.
      Do not share this email or password with anyone.</p>
   <p>If you later forget your password, use <strong>Forgot Password</strong> on the login page.
