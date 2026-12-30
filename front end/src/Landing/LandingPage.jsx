@@ -1,4 +1,4 @@
-import React, { useState, useRef } from "react";
+import React, { useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import {
   Activity,
@@ -7,12 +7,15 @@ import {
   CalendarCheck,
   CheckCircle2,
   ChevronRight,
-  ClipboardList,
+  CreditCard,
+  FileText,
   FlaskConical,
   HeartPulse,
   ReceiptText,
   ShieldCheck,
   Stethoscope,
+  TrendingUp,
+  UserCheck,
   UsersRound,
 } from "lucide-react";
 import cleanVideo from "../assests/clean_video.mp4";
@@ -24,31 +27,45 @@ import "./LandingPage.css";
 const modules = [
   { icon: ShieldCheck, title: "Super Admin", badge: "Platform", text: "Manage administrators, subscription plans, access permissions, and platform reports." },
   { icon: Building2, title: "Administration", badge: "Admin", text: "Manage branches, staff, patients, appointments, subscriptions, audit logs, and revenue reports." },
-  { icon: UsersRound, title: "Reception", badge: "Front Desk", text: "Register patients, book appointments, manage the queue, and generate OP, lab, and pharmacy bills." },
+  { icon: UsersRound, title: "Reception", badge: "Front Desk", text: "Register patients, book appointments, manage queues, and generate outpatient (OP), lab, and pharmacy bills." },
   { icon: Stethoscope, title: "Doctor", badge: "Consultation", text: "Review appointments and patient history, record consultations, prescribe medicines, and request tests." },
-  { icon: HeartPulse, title: "Nursing", badge: "Patient Care", text: "Review assigned patients, record vitals, and maintain care and medical-history information." },
-  { icon: FlaskConical, title: "Laboratory", badge: "Diagnostics", text: "Manage ordered tests and sample collection, enter report details, attach available imaging files, and save or print reports." },
-  { icon: ReceiptText, title: "Pharmacy", badge: "Medicines & Bills", text: "Manage the medicine catalogue and stock, review prescriptions, confirm dispensing quantities, and create pharmacy invoices." },
-  { icon: ClipboardList, title: "Patient Portal", badge: "Patient Access", text: "Register or sign in to book appointments and view available prescriptions, reports, medical history, and bills." },
+  { icon: HeartPulse, title: "Nursing", badge: "Patient Care", text: "Review assigned patients, record vitals, and maintain clinical care and medical history records." },
+  { icon: FlaskConical, title: "Laboratory", badge: "Diagnostics", text: "Manage ordered tests and sample collection, record findings, attach available imaging, and print reports." },
+  { icon: ReceiptText, title: "Pharmacy", badge: "Medicines & Bills", text: "Manage the medicine catalog and stock, review prescriptions, confirm dispensed quantities, and create pharmacy invoices." },
+  { icon: UserCheck, title: "Patient", badge: "Self-Service Portal", text: "Register or sign in to book appointments and view prescriptions, lab reports, medical history, and bills." },
 ];
 
 const flow = [
-  { step: "01", title: "Register the patient", desc: "Create a patient record through reception or patient registration." },
-  { step: "02", title: "Book an appointment", desc: "Choose the branch, doctor, and available appointment slot." },
-  { step: "03", title: "Record vitals", desc: "Nursing staff record patient observations for the consultation." },
-  { step: "04", title: "Complete consultation", desc: "The doctor reviews history, records findings, and prescribes treatment." },
-  { step: "05", title: "Process ordered tests", desc: "When tests are requested, lab staff collect samples and prepare the test reports." },
-  { step: "06", title: "Dispense medicines", desc: "Pharmacy staff review prescribed medicines and confirm the quantities dispensed." },
-  { step: "07", title: "Manage bills and payments", desc: "Create the applicable OP, lab, and pharmacy invoices and record payments." },
-  { step: "08", title: "Access visit records", desc: "Authorised staff and patients access the records available to their account." },
+  { step: "01", stage: "Intake", title: "Register the patient", desc: "Create a patient record through reception or patient portal registration." },
+  { step: "02", stage: "Scheduling", title: "Book an appointment", desc: "Select the clinic branch, consulting doctor, and available time slot." },
+  { step: "03", stage: "Triage", title: "Record vitals", desc: "Nursing staff capture baseline patient vitals before the consultation." },
+  { step: "04", stage: "Clinical", title: "Complete consultation", desc: "Doctors review history, record findings, and prescribe medicines or tests." },
+  { step: "05", stage: "Diagnostics", title: "Process ordered tests", desc: "Laboratory staff collect samples and prepare verified test reports." },
+  { step: "06", stage: "Pharmacy", title: "Dispense medicines", desc: "Pharmacy staff verify prescribed medicines and confirm dispensed quantities." },
+  { step: "07", stage: "Stage or Checkout", title: "Manage bills and payments", desc: "Generate outpatient (OP), lab, and pharmacy invoices per stage or checkout." },
+  { step: "08", stage: "Records", title: "Access visit records", desc: "Authorized staff and patients review summaries available to their account." },
 ];
+
+function getLocalGreeting(date = new Date()) {
+  const hour = date.getHours();
+  if (hour < 12) return "Good morning";
+  if (hour < 17) return "Good afternoon";
+  return "Good evening";
+}
 
 function LandingPage() {
   const { appName, branding } = useAppBranding();
   const videoRef = useRef(null);
   const [isVideoLoaded, setIsVideoLoaded] = useState(false);
+  const localGreeting = useMemo(() => getLocalGreeting(), []);
   const isDefaultHeroTitle =
     String(branding?.heroHeading || "").trim() === "One Workspace, From Booking to Billing.";
+  const footerHeadingText = String(
+    branding?.footerHeading || "Appointments | Consultations | Lab | Pharmacy | Billing"
+  ).trim();
+  const footerTopicItems = footerHeadingText.includes("|")
+    ? footerHeadingText.split("|").map((item) => item.trim()).filter(Boolean)
+    : [];
 
   return (
     <main className="landing-page">
@@ -126,13 +143,20 @@ function LandingPage() {
               <Link to="/login" className="landing-cta landing-cta-primary"><span>{branding?.staffPortalButtonText || "Access Staff Portal"}</span><ArrowRight size={18} /></Link>
               <Link to="/register/patient" className="landing-cta landing-cta-secondary"><span>{branding?.patientRegisterButtonText || "Register New Patient"}</span></Link>
             </div>
-            <div className="landing-hero-trust"><span>✦ Secure</span><span>⌁ Scalable</span><span>▱ Multi-Branch</span><span>♟ Role-Based Access</span></div>
+            <div className="landing-hero-trust">
+              <span><ShieldCheck size={15} strokeWidth={2.2} aria-hidden="true" /> Secure</span>
+              <span><TrendingUp size={15} strokeWidth={2.2} aria-hidden="true" /> Scalable</span>
+              <span><Building2 size={15} strokeWidth={2.2} aria-hidden="true" /> Multi-Branch</span>
+              <span><UserCheck size={15} strokeWidth={2.2} aria-hidden="true" /> Role-Based Access</span>
+            </div>
           </div>
           <div className="landing-dashboard-scene" aria-label={`${branding?.dashboardPreviewBrandName || appName} dashboard preview`}>
-            <span className="landing-scene-pill landing-scene-pill-one" /><span className="landing-scene-shield">+</span><span className="landing-scene-pill landing-scene-pill-two" />
+            <span className="landing-scene-pill landing-scene-pill-one" aria-hidden="true" />
+            <span className="landing-scene-shield" aria-hidden="true">+</span>
+            <span className="landing-scene-pill landing-scene-pill-two" aria-hidden="true" />
             <div className="landing-dashboard-window">
               <aside><strong><BrandLogo size={17} /> {branding?.dashboardPreviewBrandName || appName}</strong><b>▦ Dashboard</b><span>▧ Patients</span><span>◷ Appointments</span><span>♧ Staff</span><span>▤ Reports</span></aside>
-              <div className="landing-dashboard-main"><header><strong>Good afternoon, Admin 👋</strong><small>All branches⌄</small></header>
+              <div className="landing-dashboard-main"><header><strong>{localGreeting}, Admin 👋</strong><small>All branches ▾</small></header>
                 <div className="landing-dashboard-stats"><div><small>Total Patients</small><strong>2,840</strong></div><div><small>Appointments</small><strong>126</strong></div><div><small>Today's Billing</small><strong>₹46,600</strong></div></div>
                 <div className="landing-dashboard-panels"><div className="landing-chart-card"><strong>Appointments Overview</strong><div className="landing-chart-bars"><i/><i/><i/><i/><i/><i/><i/></div><div className="landing-chart-line"/></div><div className="landing-queue-card"><strong>Today's Queue</strong><span>● New appointments</span><span>● In consultation</span><span>● Reports ready</span></div></div>
               </div>
@@ -147,17 +171,31 @@ function LandingPage() {
       {/* CLINICAL WORKFLOW STEPPER STRIP */}
       <section className="landing-strip-container" id="workflow-section" aria-label="Clinical Workflow Steps">
         <div className="landing-strip">
-          {flow.map((item) => (
+          {flow.map((item, idx) => (
             <div className="landing-step" key={item.step}>
               <div className="landing-step-header">
-                <span className="landing-step-num">{item.step}</span>
                 <span className="landing-step-tag">Step {item.step}</span>
+                {idx < flow.length - 1 ? (
+                  <span className="landing-step-flow-cue" aria-hidden="true">
+                    {idx === 3 ? "Row 2" : "Next"} <ArrowRight size={13} />
+                  </span>
+                ) : (
+                  <span className="landing-step-flow-cue is-final" aria-hidden="true">
+                    Complete <CheckCircle2 size={13} />
+                  </span>
+                )}
               </div>
               <strong className="landing-step-title">{item.title}</strong>
               <p className="landing-step-desc">{item.desc}</p>
+              <div className="landing-step-foot">
+                <span className="landing-step-stage">{item.stage}</span>
+              </div>
             </div>
           ))}
         </div>
+        <p className="landing-strip-note">
+          Care workflow connects intake through visit records; outpatient (OP), laboratory, and pharmacy billing may occur per stage or at checkout.
+        </p>
       </section>
 
       {/* CORE CLINICAL MODULES SECTION */}
@@ -224,28 +262,28 @@ function LandingPage() {
             <CalendarCheck size={22} />
             <div>
               <strong>Appointment Calendars</strong>
-              <small>Doctor schedules, available slots and visit queues</small>
+              <small>Doctor schedules, available slots, and visit queues</small>
             </div>
           </div>
           <div className="landing-insight-pill">
-            <ClipboardList size={22} />
+            <Activity size={22} />
             <div>
               <strong>Patient History</strong>
-              <small>Available visits, vitals and medical records</small>
+              <small>Previous visits, vitals, and medical records</small>
             </div>
           </div>
           <div className="landing-insight-pill">
-            <ReceiptText size={22} />
+            <CreditCard size={22} />
             <div>
-              <strong>OP, Lab & Pharmacy Bills</strong>
-              <small>Saved invoices, payment status and revenue reports</small>
+              <strong>Outpatient (OP), Lab, and Pharmacy Bills</strong>
+              <small>Saved invoices, payment status, and revenue reports</small>
             </div>
           </div>
           <div className="landing-insight-pill">
-            <ClipboardList size={22} />
+            <FileText size={22} />
             <div>
               <strong>Patient Documents</strong>
-              <small>Available prescriptions, reports and visit records</small>
+              <small>Available prescriptions, lab reports, and visit records</small>
             </div>
           </div>
         </div>
@@ -258,24 +296,37 @@ function LandingPage() {
             <span className="landing-brand-mark-small">
               <BrandLogo size={18} />
             </span>
-            <strong>{branding?.footerBrandName || branding?.appFullName || appName}</strong>
+            <div>
+              <strong>{branding?.footerBrandName || branding?.appFullName || appName}</strong>
+              {branding?.footerDescription ? (
+                <span className="landing-footer-desc">{branding.footerDescription}</span>
+              ) : null}
+              <small className="landing-footer-copyright">
+                {branding?.copyrightText || `© ${new Date().getFullYear()} ${appName}. All rights reserved.`}
+              </small>
+            </div>
           </div>
-          <div className="landing-footer-meta">
-            <span>{branding?.footerHeading || "Appointments | Consultations | Lab | Pharmacy | Billing"}</span>
-            {branding?.footerDescription ? (
-              <span style={{ display: "block", fontSize: 12, marginTop: 2 }}>{branding.footerDescription}</span>
-            ) : null}
-            {branding?.copyrightText ? (
-              <small style={{ display: "block", fontSize: 11.5, marginTop: 2, opacity: 0.8 }}>{branding.copyrightText}</small>
-            ) : null}
-          </div>
-          <div className="landing-footer-links">
+
+          <nav className="landing-footer-meta" aria-label="Clinical modules overview">
+            {footerTopicItems.length > 0 ? (
+              <ul className="landing-footer-topic-list">
+                {footerTopicItems.map((topic) => (
+                  <li key={topic}>
+                    <a href="#modules-section">{topic}</a>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <span>{footerHeadingText}</span>
+            )}
+          </nav>
+
+          <nav className="landing-footer-links" aria-label="Footer navigation">
             <Link to="/login">Staff Portal</Link>
             <Link to="/login/patient">Patient Access</Link>
-            <Link to="/register/patient">Patient Registration</Link>
             <Link to="/terms-and-conditions">Terms &amp; Conditions</Link>
             <Link to="/privacy-policy">Privacy Policy</Link>
-          </div>
+          </nav>
         </div>
       </footer>
     </main>

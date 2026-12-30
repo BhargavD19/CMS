@@ -307,9 +307,11 @@ public class AppDbContext
         // These mappings only store configuration metadata;
         // gateway credentials must remain in secure secret storage.
         // =================================================
-        modelBuilder.Entity<User>()
-            .Property(x => x.EmailVerified)
-            .HasDefaultValue(true);
+        modelBuilder.Entity<User>(entity =>
+        {
+            entity.Property(x => x.EmailVerified).HasDefaultValue(true);
+            entity.Property(x => x.AcceptedPolicyVersion).HasMaxLength(40);
+        });
 
         modelBuilder.Entity<OtpVerification>(entity =>
         {

@@ -558,14 +558,18 @@ const extractPermissionMapFromResponse = (data) => {
   );
 };
 
-export const syncRolePermissionsFromBackend = async (profile = {}) => {
+export const syncRolePermissionsFromBackend = async (profile = {}, options = {}) => {
   if (shouldSkipAdminPermissionSync(profile)) return getRoleModulePermissions(profile);
 
   const effectiveProfile = await resolveAdminPermissionProfile(profile);
   if (isSuperAdminPermissionProfile(effectiveProfile)) return getRoleModulePermissions(effectiveProfile);
   const keys = permissionIdentityKeys(effectiveProfile);
   const syncKey = keys.join("|");
-  if (!syncKey || syncingKeys.has(syncKey)) return getRoleModulePermissions(effectiveProfile);
+  if (!syncKey) return getRoleModulePermissions(effectiveProfile);
+  if (options?.force) {
+    syncedKeys.delete(syncKey);
+  }
+  if (syncingKeys.has(syncKey) || syncedKeys.has(syncKey)) return getRoleModulePermissions(effectiveProfile);
   const isSuperAdminProfile = isSuperAdminPermissionProfile(effectiveProfile);
   const isAdminProfile = isAdminPermissionProfile(effectiveProfile);
   const shouldUseAdminRolesOnly = isAdminProfile && !isSuperAdminProfile;
@@ -674,6 +678,7 @@ export const shouldFailClosedForPermissions = () => true;
 
 export const useRolePermissionsSync = (profile = {}) => {
   const [version, setVersion] = useState(0);
+  const clinicKey = getSessionValue("hospitalId") || getSessionValue("clinicId") || profile?.hospitalId || profile?.clinicId || "";
   const [loading, setLoading] = useState(() => !shouldSkipAdminPermissionSync(profile) && !hasSyncedRolePermissions(profile));
 
   useEffect(() => {
@@ -688,7 +693,7 @@ export const useRolePermissionsSync = (profile = {}) => {
     };
     setLoading(!hasSyncedRolePermissions(profile));
     window.addEventListener("rolePermissionsUpdated", refresh);
-    syncRolePermissionsFromBackend(profile)
+    syncRolePermissionsFromBackend(profile, { force: Boolean(clinicKey) })
       .then(refresh)
       .catch(() => {})
       .finally(() => {
@@ -708,6 +713,7 @@ export const useRolePermissionsSync = (profile = {}) => {
     profile?.email,
     profile?.name,
     profile?.role,
+    clinicKey,
   ]);
 
   return { version, loading };

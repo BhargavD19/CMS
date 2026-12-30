@@ -6358,6 +6358,10 @@ namespace AuthDemo.Migrations
 
                     MySqlPropertyBuilderExtensions.UseMySqlIdentityColumn(b.Property<int>("Id"));
 
+                    b.Property<string>("AcceptedPolicyVersion")
+                        .HasMaxLength(40)
+                        .HasColumnType("varchar(40)");
+
                     b.Property<int?>("BranchId")
                         .HasColumnType("int");
 
@@ -6395,6 +6399,9 @@ namespace AuthDemo.Migrations
 
                     b.Property<string>("Role")
                         .HasColumnType("longtext");
+
+                    b.Property<DateTime?>("TermsAcceptedAtUtc")
+                        .HasColumnType("datetime(6)");
 
                     b.HasKey("Id");
 

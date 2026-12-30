@@ -2600,24 +2600,41 @@ const getCurrentSessionRole = () =>
   getSessionStorageOrLocal("userRole") ||
   "";
 
-const canWriteRemoteAuditLog = () => {
-  const token = getModuleAuthToken();
-  if (!token) return false;
+export const canWriteRemoteAuditLog = async (tokenOverride = "") => {
+  const token = tokenOverride || getModuleAuthToken();
+  if (!token || String(token).split(".").length !== 3) return false;
 
-  const parts = String(token).split(".");
-  if (parts.length === 3) {
-    const claims = readJwtClaims(token);
-    if (!claims) return false;
-    const role = readJwtRole(claims);
-    if (role === "superadmin") return true;
-    if (role === "admin") {
-      return Boolean(claims?.HospitalId || claims?.hospitalId);
-    }
+  const claims = readJwtClaims(token);
+  if (!claims) return false;
+  if (claims.exp && Number(claims.exp) <= Date.now() / 1000) return false;
+
+  const role = readJwtRole(claims);
+  if (role === "superadmin") return true;
+  if (role !== "admin") return false;
+  if (!(claims?.HospitalId || claims?.hospitalId || claims?.ClinicId || claims?.clinicId)) {
     return false;
   }
 
-  const storedRole = normalizeString(getCurrentSessionRole()).replace(/[^a-z0-9]/g, "");
-  return storedRole === "admin" || storedRole === "superadmin";
+  try {
+    const response = await fetch(apiUrl("subscriptions/my"), {
+      cache: "no-store",
+      headers: {
+        "ngrok-skip-browser-warning": "true",
+        Authorization: `Bearer ${token}`,
+      },
+    });
+    if (!response.ok) return false;
+    const subscription = await response.json().catch(() => null);
+    const isActive = Boolean(
+      subscription?.active ??
+        (String(subscription?.status || subscription?.subscriptionStatus || "").trim().toLowerCase() === "active")
+    );
+    const includesCms =
+      subscription?.includesCms !== false && subscription?.IncludesCms !== false;
+    return isActive && includesCms;
+  } catch {
+    return false;
+  }
 };
 
 const buildAuditLogPayload = (log = {}) => {
@@ -2643,13 +2660,15 @@ const buildAuditLogPayload = (log = {}) => {
   };
 };
 
-export const recordAuditLog = async (log) => {
-  const payload = buildAuditLogPayload({
-    ...log,
-    ipAddress: pick(log, AUDIT_IP_KEYS, "") || (await fetchCurrentIpAddress()),
-  });
+export const recordAuditLog = async (log, options = {}) => {
+  const token = options.token || getModuleAuthToken();
+  const canWriteRemote =
+    typeof options.canWriteRemote === "boolean"
+      ? options.canWriteRemote
+      : await canWriteRemoteAuditLog(token);
 
-  if (!canWriteRemoteAuditLog()) {
+  if (!canWriteRemote) {
+    const payload = buildAuditLogPayload(log);
     return prependLocalItem(LOCAL_AUDIT_LOGS_KEY, {
       ...payload,
       id: `local-audit-${Date.now()}`,
@@ -2657,8 +2676,13 @@ export const recordAuditLog = async (log) => {
     });
   }
 
+  const payload = buildAuditLogPayload({
+    ...log,
+    ipAddress: pick(log, AUDIT_IP_KEYS, "") || (await fetchCurrentIpAddress()),
+  });
+
   try {
-    return await createAuditLog(payload);
+    return await createAuditLog(payload, options);
   } catch (error) {
     return prependLocalItem(LOCAL_AUDIT_LOGS_KEY, {
       ...payload,
@@ -2730,10 +2754,11 @@ const buildDashboardActivities = (...activityGroups) => {
     .slice(0, 8);
 };
 
-export const createAuditLog = async (log) =>
+export const createAuditLog = async (log, options = {}) =>
   superAdminRequest(SUPER_ADMIN_API.auditLogs, {
     method: "POST",
     body: buildAuditLogPayload(log),
+    ...(options.token ? { headers: { Authorization: `Bearer ${options.token}` } } : {}),
   });
 
 export const fetchAuditLog = async (id) =>
@@ -3054,7 +3079,7 @@ const uniqueAuditLogs = (logs = []) => {
 };
 
 const isSuperAdminJwtSession = () =>
-  String(readJwtRole() || "").trim().toLowerCase().replace(/[\s_-]+/g, "") === "superadmin";
+  String(readJwtRole(readJwtClaims(getApiSessionToken())) || "").trim().toLowerCase().replace(/[\s_-]+/g, "") === "superadmin";
 
 export const fetchAuditLogs = async (filters = {}) => {
   const query = buildAuditLogQuery(filters);
@@ -3511,9 +3536,10 @@ const getDashboardAdminKey = (item = {}) =>
 
 const countDashboardAdmins = async () => {
   try {
+    const isSuperAdmin = isSuperAdminJwtSession();
     const [adminsResult, usersResult] = await Promise.allSettled([
       superAdminRequest(SUPER_ADMIN_API.admins),
-      superAdminRequest(SUPER_ADMIN_API.users),
+      isSuperAdmin ? Promise.resolve([]) : superAdminRequest(SUPER_ADMIN_API.users),
     ]);
 
     const adminRows = adminsResult.status === "fulfilled" ? asArray(adminsResult.value) : [];
@@ -3541,6 +3567,7 @@ const countDashboardAdmins = async () => {
 };
 
 export const fetchDashboardData = async () => {
+  const isSuperAdmin = isSuperAdminJwtSession();
   const [
     dashboard,
     summary,
@@ -3573,12 +3600,12 @@ export const fetchDashboardData = async () => {
     superAdminRequest(SUPER_ADMIN_API.reportsAdminCount),
     superAdminRequest(SUPER_ADMIN_API.reportsPlanDistribution),
     superAdminRequest(SUPER_ADMIN_API.reportsClinicRevenue),
-    superAdminRequest(SUPER_ADMIN_API.reportsActivity),
+    isSuperAdmin ? Promise.resolve([]) : superAdminRequest(SUPER_ADMIN_API.reportsActivity),
     superAdminRequest(SUPER_ADMIN_API.auditLogs),
     superAdminRequest(SUPER_ADMIN_API.loginHistory),
-    superAdminRequest(SUPER_ADMIN_API.clinics),
-    superAdminRequest(SUPER_ADMIN_API.users),
-    superAdminRequestOptional("Appointment"),
+    isSuperAdmin ? Promise.resolve([]) : superAdminRequest(SUPER_ADMIN_API.clinics),
+    isSuperAdmin ? Promise.resolve([]) : superAdminRequest(SUPER_ADMIN_API.users),
+    isSuperAdmin ? Promise.resolve([]) : superAdminRequestOptional("Appointment"),
   ]);
 
   const dashboardData = dashboard.status === "fulfilled" ? asObject(dashboard.value) : {};
@@ -3797,16 +3824,17 @@ export const fetchDashboardData = async () => {
 };
 
 export const fetchReports = async () => {
+  const isSuperAdmin = isSuperAdminJwtSession();
   const [summary, clinicRevenue, revenueTrend, topClinics, userActivity, clinics, admins, users, appointments] = await Promise.allSettled([
     superAdminRequest(SUPER_ADMIN_API.reportsSummary),
     superAdminRequest(SUPER_ADMIN_API.reportsClinicRevenue),
     superAdminRequest(SUPER_ADMIN_API.reportsRevenueTrend),
     superAdminRequest(SUPER_ADMIN_API.reportsClinicRevenue),
-    superAdminRequest(SUPER_ADMIN_API.reportsActivity),
-    superAdminRequest(SUPER_ADMIN_API.clinics),
+    isSuperAdmin ? Promise.resolve([]) : superAdminRequest(SUPER_ADMIN_API.reportsActivity),
+    isSuperAdmin ? Promise.resolve([]) : superAdminRequest(SUPER_ADMIN_API.clinics),
     superAdminRequest(SUPER_ADMIN_API.admins),
-    superAdminRequest(SUPER_ADMIN_API.users),
-    superAdminRequestOptional("Appointment"),
+    isSuperAdmin ? Promise.resolve([]) : superAdminRequest(SUPER_ADMIN_API.users),
+    isSuperAdmin ? Promise.resolve([]) : superAdminRequestOptional("Appointment"),
   ]);
 
   const summaryData = summary.status === "fulfilled" ? asObject(summary.value) : {};

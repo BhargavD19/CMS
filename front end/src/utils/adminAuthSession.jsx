@@ -54,15 +54,23 @@ export const refreshAdminSession = async () => {
     }
     const token = readAccessToken(payload);
     if (!response.ok || !token) {
-      throw new Error(payload?.message || payload?.title || "Unable to refresh Admin session. Sign in again.");
+      const failure = new Error(payload?.message || payload?.title || "Unable to refresh Admin session. Sign in again.");
+      failure.status = response.status;
+      throw failure;
     }
 
     writeStored("adminToken", token);
     writeStored("token", token);
     const profile = unwrapProfile(payload);
+    const userId = profile.userId ?? profile.UserId ?? profile.adminUserId ?? profile.AdminUserId ?? profile.id ?? profile.Id;
     const hospitalId = profile.hospitalId ?? profile.HospitalId ?? profile.clinicId ?? profile.ClinicId;
     const hospitalName = profile.hospitalName ?? profile.HospitalName ?? profile.clinicName ?? profile.ClinicName;
-    if (hospitalId != null) {
+    if (userId != null && userId !== "") {
+      writeStored("userId", userId);
+      writeStored("adminUserId", userId);
+      writeStored("adminId", userId);
+    }
+    if (hospitalId != null && hospitalId !== "") {
       writeStored("hospitalId", hospitalId);
       writeStored("clinicId", hospitalId);
     }
@@ -70,7 +78,7 @@ export const refreshAdminSession = async () => {
       writeStored("hospitalName", hospitalName);
       writeStored("clinicName", hospitalName);
     }
-    return token;
+    return { token, profile, hospitalId, hospitalName };
   })().finally(() => { refreshPromise = null; });
 
   return refreshPromise;

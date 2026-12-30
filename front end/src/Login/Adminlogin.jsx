@@ -12,7 +12,11 @@ import {
   seedRolePermissionsFromLogin,
   syncAdminRoleMatrixFromBackend,
 } from '../utils/rolePermissions';
-import { getAdminSubscriptionDestination } from '../utils/subscriptionFlow';
+import {
+  getAdminSubscriptionDestination,
+  sanitizeSubscriptionReturnPath,
+  SUBSCRIPTION_RETURN_PATH_KEY,
+} from '../utils/subscriptionFlow';
 import { clearAllSessions } from '../profile/sessionProfile';
 import ThemePicker from '../components/ThemePicker';
 const EyeIcon = () => (
@@ -208,8 +212,14 @@ const loginRequestBodies = (email, password) => [
 
 const clearStoredSession = () => {
   const registration = sessionStorage.getItem('cmsAdminRegistration');
+  const subscriptionReturnPath = sanitizeSubscriptionReturnPath(
+    sessionStorage.getItem(SUBSCRIPTION_RETURN_PATH_KEY)
+  );
   clearAllSessions();
   if (registration) sessionStorage.setItem('cmsAdminRegistration', registration);
+  if (subscriptionReturnPath && /^\/subscribe\/[1-9]\d*$/.test(subscriptionReturnPath)) {
+    sessionStorage.setItem(SUBSCRIPTION_RETURN_PATH_KEY, subscriptionReturnPath);
+  }
   [
     'token',
     'adminToken',
@@ -512,6 +522,10 @@ const AdminLogin = () => {
         }, 0);
       }
 
+      if (normalizedRole !== 'admin') {
+        sessionStorage.removeItem(SUBSCRIPTION_RETURN_PATH_KEY);
+      }
+
       if (normalizedRole === 'superadmin') {
         setSessionItem('adminToken', token);
         setSessionItem('superAdminToken', token);
@@ -662,7 +676,10 @@ const AdminLogin = () => {
         authData
       );
       toast.success({ title: 'Login successful', description: 'Welcome back!' });
-      navigate(await getAdminSubscriptionDestination(location.state?.from), { replace: true });
+      const requestedReturnPath =
+        location.state?.from ||
+        new URLSearchParams(location.search || '').get('returnTo');
+      navigate(await getAdminSubscriptionDestination(requestedReturnPath), { replace: true });
     } catch {
       setErrors({
         api: 'Unable to reach server. Please try again.',
