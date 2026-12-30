@@ -4,6 +4,7 @@ import { X } from 'lucide-react';
 import clinicBg from '../assests/clinic-bg.jpg';
 import './styles/Auth.css';
 import { apiUrl } from '../config/api';
+import { useAppBranding } from '../config/appBranding';
 import { useToast } from '../components/ToastProvider';
 import { validateGmail } from '../utils/validation';
 import {
@@ -269,6 +270,7 @@ const removeSessionItem = (key) => {
 
 const AdminLogin = () => {
   const toast = useToast();
+  const { appName } = useAppBranding();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [passwordVisible, setPasswordVisible] = useState(false);
@@ -696,8 +698,8 @@ const AdminLogin = () => {
           <LogoIcon />
         </div>
 
-        <h2>CMS Login</h2>
-        <p className="subtitle">Welcome back to the Clinic Management System</p>
+        <h2>{appName} Login</h2>
+        <p className="subtitle">Welcome back to {appName}</p>
         {successMessage ? <p className="success-message">{successMessage}</p> : null}
 
         <form className="auth-form" onSubmit={handleLogin} noValidate>
@@ -776,8 +778,8 @@ const AdminLogin = () => {
 
         <div className="auth-footer auth-footer--split">
           <span>Your data is secure with us</span>
-          <Link to="/forgot-password">Terms & Conditions</Link>
-          <Link to="/forgot-password">Privacy Policy</Link>
+          <Link to="/terms-and-conditions">Terms &amp; Conditions</Link>
+          <Link to="/privacy-policy">Privacy Policy</Link>
           <span>Version 1.0.0</span>
         </div>
 

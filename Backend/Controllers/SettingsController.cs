@@ -82,6 +82,15 @@ public class SettingsController : ControllerBase
     // GENERAL SETTINGS
     // =====================================================
 
+    [AllowAnonymous]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    [HttpGet("public")]
+    public async Task<IActionResult> GetPublic(CancellationToken cancellationToken)
+    {
+        var appName = await AuthDemo.Helpers.AppBrandingHelper.ResolveAppNameAsync(_context, cancellationToken);
+        return Ok(new { appName });
+    }
+
     [HttpGet("general")]
     public async Task<IActionResult> GetGeneral()
     {

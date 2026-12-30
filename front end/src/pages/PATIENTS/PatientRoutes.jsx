@@ -17,6 +17,7 @@ import {
   verifyPatientAppointmentPayment,
 } from '../../utils/paymentApi';
 import { apiUrl, assetUrl, patientApiUrl, PATIENT_API } from "../../config/api";
+import { useAppBranding } from "../../config/appBranding";
 import { validateMobile, validateName, validateStrongPassword } from "../../utils/validation";
 import { formatIndianCurrency, formatTitleCase } from "../../utils/format";
 import {
@@ -918,6 +919,7 @@ const PATIENT_PAGE_TITLES = {
 };
 
 function PatientShell({ notifications, children, patient }) {
+  const { appName } = useAppBranding();
   const navigate = useNavigate();
   const location = useLocation();
   const [menuOpen, setMenuOpen] = useState(false);
@@ -1033,7 +1035,7 @@ function PatientShell({ notifications, children, patient }) {
             <Heart size={22} />
           </div>
           <div className="pp-brand-text">
-            <strong>CMS</strong>
+            <strong>{appName}</strong>
             <span>Patient Portal</span>
           </div>
         </div>

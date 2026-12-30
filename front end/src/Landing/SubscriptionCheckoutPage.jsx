@@ -28,6 +28,7 @@ import {
 import { formatIndianCurrency } from "../utils/format";
 import "./LandingPage.css";
 import AdminRegistration from '../components/payments/AdminRegistration';
+import { useAppBranding } from "../config/appBranding";
 
 const getPaymentOutcome = (response) => {
   const statuses = [
@@ -140,6 +141,7 @@ const getPendingInitialPurchase = (records) => (Array.isArray(records) ? records
 });
 
 export default function SubscriptionCheckoutPage() {
+  const { appName } = useAppBranding();
   const { planId } = useParams();
   const navigate = useNavigate();
   const [plan, setPlan] = useState(null);
@@ -459,8 +461,7 @@ export default function SubscriptionCheckoutPage() {
         <Link to="/" className="subscription-page-brand">
           <HeartPulse size={24} />
           <span>
-            <b>CMS</b>
-            <small>Clinical Intelligence System</small>
+            <b>{appName}</b>
           </span>
         </Link>
         <Link to="/plans" className="subscription-back">

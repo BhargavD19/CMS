@@ -11,6 +11,7 @@ import {
   updateSmsSettings,
 } from "../superAdminApi";
 import { cacheGlobalSettings } from "../../../config/api";
+import { DEFAULT_APP_NAME, setAppBrandingName, useAppBranding } from "../../../config/appBranding";
 import {
   validateEmailCom,
   validateNumeric,
@@ -35,10 +36,10 @@ const updateBySection = {
 
 const defaultSettings = {
   general: {
-    appName: "CMS Platform",
+    appName: DEFAULT_APP_NAME,
     timezone: "Asia/Kolkata",
     currency: "INR",
-    name: "CMS Platform",
+    name: DEFAULT_APP_NAME,
     status: "Enabled",
     notes: "Update general settings used across all clinics.",
   },
@@ -122,6 +123,7 @@ const fieldsBySection = {
 };
 
 function Settings() {
+  const { appName: currentAppName } = useAppBranding();
   const [activeTab, setActiveTab] = useState(tabs[0]);
   const [settings, setSettings] = useState(defaultSettings);
   const [loading, setLoading] = useState(true);
@@ -237,7 +239,7 @@ function Settings() {
       setSettings(nextSettings);
       cacheGlobalSettings(nextSettings);
       const appName = String(nextSettings?.general?.appName || "").trim();
-      if (appName) document.title = appName;
+      if (appName) setAppBrandingName(appName);
       setSuccess(`${activeTab} saved and applied system-wide.`);
       setTimeout(() => setSuccess(""), 3000);
     } catch (requestError) {
@@ -329,7 +331,7 @@ function Settings() {
           </button>
         </div>
       </form>
-      <p>CMS merchant details are managed in <Link to="/superadmin/subscriptions?tab=payments">Subscriptions → CMS subscription payments</Link>.</p>
+      <p>{currentAppName} merchant details are managed in <Link to="/superadmin/subscriptions?tab=payments">Subscriptions → {currentAppName} subscription payments</Link>.</p>
     </>
   );
 }

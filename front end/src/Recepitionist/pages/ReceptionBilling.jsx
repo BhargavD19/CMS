@@ -40,6 +40,7 @@ import { getCachedLabMasterTests, normalizeLabTests } from "../../utils/labMaste
 import { clearPendingDiagnosticRequest, getPendingDiagnosticRequest } from "../../utils/diagnosticRequests";
 import { RECEPTION_RECENT_SERVICE_BILLS_KEY as RECENT_SERVICE_BILLS_STORAGE_KEY } from "../../utils/billingRevenue";
 import { API_ENDPOINTS, BILLING_API_PATHS, getBillingApiPath } from "../../config/api";
+import { getCurrentAppName } from "../../config/appBranding";
 import {
   getBillingTotals,
   getDiscountAmount,
@@ -1747,7 +1748,7 @@ function ReceptionBilling() {
   const canDeleteBill = canUseModulePermission(receptionistProfile, "Billing", "Delete");
   const receptionistScope = useMemo(() => getReceptionistScope(), []);
   const [activeActionState, setActiveActionState] = useState(null);
-  const clinicName = getClinicDisplayName(receptionistProfile, "CMS Clinic");
+  const clinicName = getClinicDisplayName(receptionistProfile, `${getCurrentAppName()} Clinic`);
   const clinicId = receptionistProfile.hospitalId || localStorage.getItem("hospitalId") || "";
   const clinicEmail =
     localStorage.getItem("clinicEmail") ||
@@ -3702,7 +3703,7 @@ function ReceptionBilling() {
     const branding = getClinicInvoiceBranding({ clinicId, clinicName });
     const logoUrl = branding.logoUrl;
     const headerTitle = branding.headerTitle || clinicName;
-    const headerSubtitle = branding.headerSubtitle || "Clinic Management System";
+    const headerSubtitle = branding.headerSubtitle || getCurrentAppName();
     const footerNote = invoicePaymentInstructions?.footerText || branding.footerNote;
     const accentColor = branding.accentColor || "#12a4a1";
     const invoiceAmounts = getInvoiceAmounts({

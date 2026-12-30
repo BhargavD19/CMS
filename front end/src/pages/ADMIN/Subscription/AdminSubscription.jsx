@@ -9,6 +9,7 @@ import DataTable from "../../../components/superadmin/DataTable";
 import { useToast } from "../../../components/ToastProvider";
 import { formatIndianCurrency } from "../../../utils/format";
 import { formatUtcDateIST, formatUtcDateTimeIST } from "../../../utils/dateTimeFormat";
+import { useAppBranding } from "../../../config/appBranding";
 import {
   SUBSCRIPTION_PURCHASE_TYPES,
   activateSubscriptionUpgrade,
@@ -123,6 +124,7 @@ const normalizeHistoryPurchase = (purchase) => ({
 
 export default function AdminSubscription() {
   const toast = useToast();
+  const { appName } = useAppBranding();
   const [subscription, setSubscription] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -708,7 +710,7 @@ export default function AdminSubscription() {
     ["Plan ID", subscription.subscriptionPlanId],
     ["Purchased branch limit", subscription.maxBranches ?? "Unknown"],
     ["Purchased daily appointment limit", subscription.dailyAppointmentLimit ?? "Unknown"],
-    ...[["CMS access", subscription.includesCms], ["Lab access", subscription.includesLab], ["Pharmacy access", subscription.includesPharmacy]].map(([label, value]) => [label, value == null ? "Unknown" : value ? "Yes" : "No"]),
+    ...[[`${appName} access`, subscription.includesCms], ["Lab access", subscription.includesLab], ["Pharmacy access", subscription.includesPharmacy]].map(([label, value]) => [label, value == null ? "Unknown" : value ? "Yes" : "No"]),
     ["Subscription type", subscription.subscriptionType],
     ["Billing cycle", subscription.billingCycle],
     ["Duration (months)", subscription.durationMonths],
@@ -737,7 +739,7 @@ export default function AdminSubscription() {
     ["Duration (months)", scheduledSubscription.durationMonths],
     ["Purchased branch limit", scheduledSubscription.maxBranches ?? "Unknown"],
     ["Purchased daily appointment limit", scheduledSubscription.dailyAppointmentLimit ?? "Unknown"],
-    ...[["CMS access", scheduledSubscription.includesCms], ["Lab access", scheduledSubscription.includesLab], ["Pharmacy access", scheduledSubscription.includesPharmacy]].map(([label, value]) => [label, value == null ? "Unknown" : value ? "Yes" : "No"]),
+    ...[[`${appName} access`, scheduledSubscription.includesCms], ["Lab access", scheduledSubscription.includesLab], ["Pharmacy access", scheduledSubscription.includesPharmacy]].map(([label, value]) => [label, value == null ? "Unknown" : value ? "Yes" : "No"]),
     ["Subscription amount", currency(scheduledSubscription.amount)],
     ["Paid amount", currency(scheduledSubscription.paidAmount)],
     ["Payment status", scheduledSubscription.paymentStatus],

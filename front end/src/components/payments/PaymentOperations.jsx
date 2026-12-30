@@ -2,6 +2,7 @@ import React, { useState, useRef } from 'react';
 import { PAYMENT_API_CONTRACTS } from '../../config/api';
 import { paymentApi } from '../../utils/paymentApi';
 import { publicPaymentData, unwrapPaymentData, paymentRecordList } from '../../utils/paymentApi';
+import { useAppBranding } from '../../config/appBranding';
 
 const human = value => value.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[-_]/g, ' ').replace(/^./, c => c.toUpperCase());
 const operationTitle = ([key, contract]) => {
@@ -16,6 +17,7 @@ const fieldTitle = name => ({ mode: 'Payment environment', billingId: 'Invoice I
 const formatValue = value => value == null ? '—' : typeof value === 'boolean' ? value ? 'Yes' : 'No' : typeof value === 'object' ? JSON.stringify(value) : String(value);
 
 export default function PaymentOperations({ cms, canEdit }) {
+  const { appName } = useAppBranding();
   const operations = Object.entries(PAYMENT_API_CONTRACTS).filter(([key, c]) => !c.disabled && (cms
     ? c.auth === 'superadmin' && /payment|onboarding|resend-credentials/.test(key)
     : c.auth === 'hospital' && /disput|chargeback|qrs|links|test-connection|settlements|revenue\/branches|payment-context|refunds\/reconcile/.test(key)));
@@ -49,7 +51,7 @@ export default function PaymentOperations({ cms, canEdit }) {
         }
         for (const name of ['rows','payments','documentIds']) if (body?.[name]) { body[name] = JSON.parse(body[name]); if (!Array.isArray(body[name])) throw new Error(fieldTitle(name) + ' must contain a list.'); }
         if (body?.isEnabled != null) body.isEnabled = body.isEnabled === 'true';
-        if (operation === 'POST cms/payments/reports/settlements/sync' && values.mode !== 'Live') throw new Error('CMS settlement sync requires Live mode.');
+        if (operation === 'POST cms/payments/reports/settlements/sync' && values.mode !== 'Live') throw new Error(`${appName} settlement sync requires Live mode.`);
         if (/\/(accept|contest|revoke|refunds|resend-credentials)$/.test(contract.path) && !window.confirm('Confirm: ' + operationTitle([operation, contract]) + '?')) return;
         if (!attempt.current) attempt.current = crypto.randomUUID();
         if (body && contract.fields.includes('idempotencyKey')) body.idempotencyKey = attempt.current;

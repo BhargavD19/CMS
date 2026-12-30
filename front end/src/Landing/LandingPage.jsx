@@ -16,6 +16,7 @@ import {
   UsersRound,
 } from "lucide-react";
 import cleanVideo from "../assests/clean_video.mp4";
+import { useAppBranding } from "../config/appBranding";
 import "./LandingPage.css";
 
 // Public overview content only; clinic records remain inside authenticated portals.
@@ -42,6 +43,7 @@ const flow = [
 ];
 
 function LandingPage() {
+  const { appName } = useAppBranding();
   const videoRef = useRef(null);
   const [isVideoLoaded, setIsVideoLoaded] = useState(false);
 
@@ -74,8 +76,7 @@ function LandingPage() {
               <HeartPulse size={24} strokeWidth={2.5} />
             </span>
             <span className="landing-brand-text">
-              <strong>CMS</strong>
-              <small>Care Management System</small>
+              <strong>{appName}</strong>
             </span>
           </Link>
 
@@ -111,16 +112,16 @@ function LandingPage() {
             </div>
             <div className="landing-hero-trust"><span>✦ Secure</span><span>⌁ Scalable</span><span>▱ Multi-Branch</span><span>♟ Role-Based Access</span></div>
           </div>
-          <div className="landing-dashboard-scene" aria-label="CMS dashboard preview">
+          <div className="landing-dashboard-scene" aria-label={`${appName} dashboard preview`}>
             <span className="landing-scene-pill landing-scene-pill-one" /><span className="landing-scene-shield">+</span><span className="landing-scene-pill landing-scene-pill-two" />
             <div className="landing-dashboard-window">
-              <aside><strong><HeartPulse size={17} /> CMS</strong><b>▦ Dashboard</b><span>▧ Patients</span><span>◷ Appointments</span><span>♧ Staff</span><span>▤ Reports</span></aside>
+              <aside><strong><HeartPulse size={17} /> {appName}</strong><b>▦ Dashboard</b><span>▧ Patients</span><span>◷ Appointments</span><span>♧ Staff</span><span>▤ Reports</span></aside>
               <div className="landing-dashboard-main"><header><strong>Good afternoon, Admin 👋</strong><small>All branches⌄</small></header>
                 <div className="landing-dashboard-stats"><div><small>Total Patients</small><strong>2,840</strong></div><div><small>Appointments</small><strong>126</strong></div><div><small>Today's Billing</small><strong>₹46,600</strong></div></div>
                 <div className="landing-dashboard-panels"><div className="landing-chart-card"><strong>Appointments Overview</strong><div className="landing-chart-bars"><i/><i/><i/><i/><i/><i/><i/></div><div className="landing-chart-line"/></div><div className="landing-queue-card"><strong>Today's Queue</strong><span>● New appointments</span><span>● In consultation</span><span>● Reports ready</span></div></div>
               </div>
             </div>
-            <div className="landing-dashboard-phone"><strong>♡ CMS</strong><b>Today's Queue</b><span>Appointments</span><span>Patient records</span><span>Billing</span></div>
+            <div className="landing-dashboard-phone"><strong>♡ {appName}</strong><b>Today's Queue</b><span>Appointments</span><span>Patient records</span><span>Billing</span></div>
           </div>
         </div>
 
@@ -235,7 +236,7 @@ function LandingPage() {
             <span className="landing-brand-mark-small">
               <HeartPulse size={18} />
             </span>
-            <strong>CMS Care Management System</strong>
+            <strong>{appName}</strong>
           </div>
           <div className="landing-footer-meta">
             <span>Appointments | Consultations | Lab | Pharmacy | Billing</span>
@@ -244,6 +245,8 @@ function LandingPage() {
             <Link to="/login">Staff Portal</Link>
             <Link to="/login/patient">Patient Access</Link>
             <Link to="/register/patient">Patient Registration</Link>
+            <Link to="/terms-and-conditions">Terms &amp; Conditions</Link>
+            <Link to="/privacy-policy">Privacy Policy</Link>
           </div>
         </div>
       </footer>

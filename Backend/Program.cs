@@ -533,6 +533,11 @@ using (var scope = app.Services.CreateScope())
         await context.Database.MigrateAsync(app.Lifetime.ApplicationStopping);
     }
 
+    await AuthDemo.Helpers.AppBrandingHelper.EnsureDefaultBrandingAsync(
+        context,
+        app.Logger,
+        app.Lifetime.ApplicationStopping);
+
     var superAdmin = await context.Users
         .FirstOrDefaultAsync(
             x => x.Role == "SuperAdmin"

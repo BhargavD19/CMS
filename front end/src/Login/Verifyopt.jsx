@@ -3,6 +3,7 @@ import { useNavigate, Link, useLocation } from 'react-router-dom';
 import clinicBg from '../assests/clinic-bg.jpg';
 import './styles/Auth.css';
 import { apiUrl } from '../config/api';
+import { useAppBranding } from '../config/appBranding';
 import { useToast } from '../components/ToastProvider';
 
 const LogoIcon = () => (
@@ -31,6 +32,7 @@ const verifyOtpRequestBodies = (email, otp) => [
 
 const VerifyOTP = () => {
   const toast = useToast();
+  const { appName } = useAppBranding();
   const [otp, setOtp] = useState('');
   const [error, setError] = useState('');
   const [isLoading, setIsLoading] = useState(false);
@@ -178,7 +180,7 @@ const VerifyOTP = () => {
         </Link>
 
         <div className="auth-footer">
-          © {new Date().getFullYear()} CMS • Secure Admin Access
+          © {new Date().getFullYear()} {appName} • Secure Admin Access
         </div>
       </div>
     </div>

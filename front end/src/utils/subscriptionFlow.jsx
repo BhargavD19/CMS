@@ -5,6 +5,7 @@ import {
 } from "../config/api";
 
 import { getStoredHospitalId } from "./branchApi.jsx";
+import { getCurrentAppName } from "../config/appBranding";
 
 import {
   createCmsPaymentOrder,
@@ -769,7 +770,7 @@ export const readPurchasedEntitlements = (
 
 export const formatPurchasedModules = (record) =>
   [
-    ["CMS", record.includesCms],
+    [getCurrentAppName(), record.includesCms],
     ["Lab", record.includesLab],
     ["Pharmacy", record.includesPharmacy],
   ]

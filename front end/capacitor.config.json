@@ -1,6 +1,6 @@
 {
   "appId": "io.clinic.cms",
-  "appName": "CMS",
+  "appName": "Pulseleef",
   "webDir": "build",
   "bundledWebRuntime": false,
   "server": {
