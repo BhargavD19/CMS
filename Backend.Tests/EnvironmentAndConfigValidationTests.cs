@@ -1,16 +1,21 @@
 using System;
 using System.Collections.Generic;
+using System.IdentityModel.Tokens.Jwt;
 using System.IO;
+using System.Security.Claims;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using AuthDemo.Controllers;
 using AuthDemo.Data;
+using AuthDemo.Helpers;
 using AuthDemo.Models;
 using AuthDemo.Services;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.IdentityModel.Tokens;
 using MySqlConnector;
 using Xunit;
 
@@ -255,5 +260,93 @@ public sealed class EnvironmentAndConfigValidationTests
         var qrStatusRes = await qrCtrl.GetOrderStatus(order.LocalOrderId, CancellationToken.None);
         Assert.Equal(200, TestCmsFixture.StatusCodeOf(qrStatusRes));
         Assert.True(TestCmsFixture.JsonBodyOf(qrStatusRes).GetProperty("canResumePayment").GetBoolean());
+    }
+
+    [Fact]
+    public void DeploymentArtifacts_EnforceGitIgnoredEnvAndComposeRequiredVariablesWithoutSecrets()
+    {
+        var repoRoot = Path.GetFullPath(Path.Combine(BackendDir, ".."));
+        var gitignorePath = Path.Combine(repoRoot, ".gitignore");
+        var composePath = Path.Combine(repoRoot, "docker-compose.yml");
+        var envExamplePath = Path.Combine(repoRoot, ".env.example");
+
+        Assert.True(File.Exists(gitignorePath));
+        Assert.True(File.Exists(composePath));
+        Assert.True(File.Exists(envExamplePath));
+
+        var gitignore = File.ReadAllText(gitignorePath);
+        Assert.Contains("**/.env", gitignore);
+        Assert.Contains("**/.env.*", gitignore);
+        Assert.Contains("!**/.env.example", gitignore);
+
+        var compose = File.ReadAllText(composePath);
+        Assert.Contains("${DB_PASSWORD:?Set DB_PASSWORD in .env}", compose);
+        Assert.Contains("${JWT_KEY:?Set JWT_KEY in .env}", compose);
+        Assert.Contains("DATA_PROTECTION_KEYS_PATH: /var/lib/adminclinic/dataprotection", compose);
+
+        var envExampleLines = File.ReadAllLines(envExamplePath);
+        var envExampleMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var raw in envExampleLines)
+        {
+            var line = raw.Trim();
+            if (string.IsNullOrEmpty(line) || line.StartsWith("#", StringComparison.Ordinal))
+                continue;
+            var eq = line.IndexOf('=');
+            Assert.True(eq > 0, $"Invalid .env.example line: {line}");
+            envExampleMap[line[..eq].Trim()] = line[(eq + 1)..].Trim();
+        }
+
+        Assert.Contains("replace_with_", envExampleMap["DB_PASSWORD"]);
+        Assert.Contains("replace_with_", envExampleMap["JWT_KEY"]);
+        Assert.Contains("replace_with_", envExampleMap["SMTP_EMAIL"]);
+        Assert.Contains("replace_with_", envExampleMap["SMTP_PASSWORD"]);
+    }
+
+    [Fact]
+    public void JwtHelper_ProductionKeyFromEnvironment_SignsAndValidatesCompatiblyWithJwtBearer()
+    {
+        var prodJson = Path.Combine(BackendDir, "appsettings.Production.json");
+        var baseJson = Path.Combine(BackendDir, "appsettings.json");
+        const string sampleKey = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+        var config = new ConfigurationBuilder()
+            .AddJsonFile(baseJson, optional: false)
+            .AddJsonFile(prodJson, optional: false)
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["ConnectionStrings:DefaultConnection"] = "Server=host.docker.internal;Port=3306;Database=cmsdb;User ID=cmsdbuser;Password=StrongUnitTestPassword!1;SslMode=Preferred",
+                ["Jwt:Key"] = sampleKey
+            })
+            .Build();
+
+        StartupConfigurationValidator.Validate(
+            config,
+            new TestHostEnvironment(Environments.Production),
+            new[] { "https://pulseleef.com", "https://www.pulseleef.com" });
+
+        var helper = new JwtHelper(config);
+        var token = helper.GenerateToken(new User
+        {
+            Id = 42,
+            Name = "Pulseleef Admin",
+            Email = "admin@pulseleef.com",
+            Role = "Admin",
+            HospitalId = 7
+        });
+
+        var validationParams = new TokenValidationParameters
+        {
+            ValidateIssuer = false,
+            ValidateAudience = false,
+            ValidateIssuerSigningKey = true,
+            IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(sampleKey)),
+            ValidateLifetime = true,
+            ClockSkew = TimeSpan.Zero
+        };
+
+        var principal = new JwtSecurityTokenHandler().ValidateToken(token, validationParams, out _);
+        Assert.Equal("42", principal.FindFirstValue(ClaimTypes.NameIdentifier));
+        Assert.Equal("admin@pulseleef.com", principal.FindFirstValue(ClaimTypes.Email));
+        Assert.Equal("Admin", principal.FindFirstValue(ClaimTypes.Role));
     }
 }
