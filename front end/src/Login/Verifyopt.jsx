@@ -4,6 +4,7 @@ import clinicBg from '../assests/clinic-bg.jpg';
 import './styles/Auth.css';
 import { apiUrl } from '../config/api';
 import { useAppBranding } from '../config/appBranding';
+import BrandLogo from '../components/BrandLogo';
 import { useToast } from '../components/ToastProvider';
 
 const LogoIcon = () => (
@@ -32,7 +33,7 @@ const verifyOtpRequestBodies = (email, otp) => [
 
 const VerifyOTP = () => {
   const toast = useToast();
-  const { appName } = useAppBranding();
+  const { appName, branding } = useAppBranding();
   const [otp, setOtp] = useState('');
   const [error, setError] = useState('');
   const [isLoading, setIsLoading] = useState(false);
@@ -141,7 +142,7 @@ const VerifyOTP = () => {
 
       <div className="auth-card">
         <div className="auth-logo" aria-hidden="true">
-          <LogoIcon />
+          {branding?.resolvedLogoUrl ? <BrandLogo size={32} /> : <LogoIcon />}
         </div>
 
         <h2>Verify OTP</h2>
@@ -180,7 +181,7 @@ const VerifyOTP = () => {
         </Link>
 
         <div className="auth-footer">
-          © {new Date().getFullYear()} {appName} • Secure Admin Access
+          {branding?.copyrightText || `© ${new Date().getFullYear()} ${appName} • Secure Admin Access`}
         </div>
       </div>
     </div>

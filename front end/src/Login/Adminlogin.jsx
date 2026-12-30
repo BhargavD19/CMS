@@ -5,6 +5,7 @@ import clinicBg from '../assests/clinic-bg.jpg';
 import './styles/Auth.css';
 import { apiUrl } from '../config/api';
 import { useAppBranding } from '../config/appBranding';
+import BrandLogo from '../components/BrandLogo';
 import { useToast } from '../components/ToastProvider';
 import { validateGmail } from '../utils/validation';
 import {
@@ -270,7 +271,7 @@ const removeSessionItem = (key) => {
 
 const AdminLogin = () => {
   const toast = useToast();
-  const { appName } = useAppBranding();
+  const { appName, branding } = useAppBranding();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [passwordVisible, setPasswordVisible] = useState(false);
@@ -695,11 +696,11 @@ const AdminLogin = () => {
           </button>
         </div>
         <div className="auth-logo" aria-hidden="true">
-          <LogoIcon />
+          {branding?.resolvedLogoUrl ? <BrandLogo size={32} /> : <LogoIcon />}
         </div>
 
-        <h2>{appName} Login</h2>
-        <p className="subtitle">Welcome back to {appName}</p>
+        <h2>{branding?.loginHeading || `${appName} Login`}</h2>
+        <p className="subtitle">{branding?.loginWelcomeMessage || `Welcome back to ${appName}`}</p>
         {successMessage ? <p className="success-message">{successMessage}</p> : null}
 
         <form className="auth-form" onSubmit={handleLogin} noValidate>
@@ -767,20 +768,22 @@ const AdminLogin = () => {
           </div>
 
           <button type="submit" className="submit-btn" disabled={isLoading}>
-            {isLoading ? 'Logging in...' : 'Login ->'}
+            {isLoading ? 'Logging in...' : `${branding?.loginButtonText || 'Login'} ->`}
           </button>
         </form>
 
-        <div className="auth-register-row">
-          <p className="auth-register">New patient?</p>
-          <Link to="/register/patient" className="create-account-btn create-account-btn--outline" role="button">Create Account</Link>
-        </div>
+        {branding?.loginRegistrationButtonText !== "" ? (
+          <div className="auth-register-row">
+            <p className="auth-register">New patient?</p>
+            <Link to="/register/patient" className="create-account-btn create-account-btn--outline" role="button">{branding?.loginRegistrationButtonText || 'Create Account'}</Link>
+          </div>
+        ) : null}
 
         <div className="auth-footer auth-footer--split">
-          <span>Your data is secure with us</span>
+          <span>{branding?.loginSecurityMessage || 'Your data is secure with us'}</span>
           <Link to="/terms-and-conditions">Terms &amp; Conditions</Link>
           <Link to="/privacy-policy">Privacy Policy</Link>
-          <span>Version 1.0.0</span>
+          {branding?.loginFooterText ? <span>{branding.loginFooterText}</span> : <span>Version 1.0.0</span>}
         </div>
 
       </div>

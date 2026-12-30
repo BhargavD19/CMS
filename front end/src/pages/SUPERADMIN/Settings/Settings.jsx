@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import Header from "../../../components/superadmin/Header";
 import PasswordField from "../../../components/PasswordField";
 import PaymentAdministration from "../../../components/payments/PaymentAdministration";
+import BrandingSettingsTab from "./BrandingSettingsTab";
 import {
   fetchSettings,
   updateEmailSettings,
@@ -11,14 +12,19 @@ import {
   updateSmsSettings,
 } from "../superAdminApi";
 import { cacheGlobalSettings } from "../../../config/api";
-import { DEFAULT_APP_NAME, setAppBrandingName, useAppBranding } from "../../../config/appBranding";
+import {
+  DEFAULT_APP_NAME,
+  DEFAULT_BRANDING_TEMPLATES,
+  setAppBrandingName,
+  useAppBranding,
+} from "../../../config/appBranding";
 import {
   validateEmailCom,
   validateNumeric,
   validateText,
 } from "../../../utils/validation";
 
-const tabs = ["General Settings", "Email Settings", "SMS Settings", "Payment Settings"];
+const tabs = ["General Settings", "Branding Settings", "Email Settings", "SMS Settings", "Payment Settings"];
 
 const sectionByTab = {
   "General Settings": "general",
@@ -42,6 +48,9 @@ const defaultSettings = {
     name: DEFAULT_APP_NAME,
     status: "Enabled",
     notes: "Update general settings used across all clinics.",
+  },
+  branding: {
+    ...DEFAULT_BRANDING_TEMPLATES,
   },
   email: {
     name: "",
@@ -146,6 +155,7 @@ function Settings() {
         if (active) {
           setSettings({
             general: { ...defaultSettings.general, ...data.general },
+            branding: { ...defaultSettings.branding, ...data.branding },
             email: { ...defaultSettings.email, ...data.email },
             sms: { ...defaultSettings.sms, ...data.sms },
             payment: { ...defaultSettings.payment, ...data.payment },
@@ -236,9 +246,15 @@ function Settings() {
           ...activeSettings,
         },
       };
+      const appName = String(nextSettings?.general?.appName || "").trim();
+      if (activeSection === "general" && appName) {
+        nextSettings.branding = {
+          ...(nextSettings.branding || defaultSettings.branding),
+          appName,
+        };
+      }
       setSettings(nextSettings);
       cacheGlobalSettings(nextSettings);
-      const appName = String(nextSettings?.general?.appName || "").trim();
       if (appName) setAppBrandingName(appName);
       setSuccess(`${activeTab} saved and applied system-wide.`);
       setTimeout(() => setSuccess(""), 3000);
@@ -251,6 +267,55 @@ function Settings() {
 
   if (loading) {
     return <div className="sa-state">Loading settings...</div>;
+  }
+
+  if (activeTab === "Branding Settings") {
+    return (
+      <>
+        <Header title="System Settings" subtitle="Configure global platform preferences." />
+        <div className="sa-panel sa-settings-form">
+          <div className="sa-tabs">
+            {tabs.map((tab) => (
+              <button
+                type="button"
+                key={tab}
+                className={`sa-tab ${activeTab === tab ? "active" : ""}`}
+                onClick={() => {
+                  setActiveTab(tab);
+                  setError("");
+                  setSuccess("");
+                }}
+              >
+                {tab}
+              </button>
+            ))}
+          </div>
+          <BrandingSettingsTab
+            initialBranding={settings.branding}
+            onSaved={(savedBranding) => {
+              const savedAppName = String(savedBranding?.appName || "").trim() || DEFAULT_APP_NAME;
+              setSettings((current) => {
+                const updated = {
+                  ...current,
+                  general: {
+                    ...current.general,
+                    appName: savedAppName,
+                    name: savedAppName,
+                  },
+                  branding: {
+                    ...defaultSettings.branding,
+                    ...savedBranding,
+                    appName: savedAppName,
+                  },
+                };
+                cacheGlobalSettings(updated);
+                return updated;
+              });
+            }}
+          />
+        </div>
+      </>
+    );
   }
 
   if (activeTab === "Payment Settings") {

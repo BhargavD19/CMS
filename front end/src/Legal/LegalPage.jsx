@@ -1,20 +1,21 @@
 import React from "react";
 import { Link } from "react-router-dom";
-import { HeartPulse, ArrowLeft } from "lucide-react";
+import { ArrowLeft } from "lucide-react";
 import { useAppBranding } from "../config/appBranding";
+import BrandLogo from "../components/BrandLogo";
 import "../Landing/LandingPage.css";
 import "./LegalPage.css";
 
 function LegalLayout({ documentKey }) {
-  const { appName } = useAppBranding();
+  const { appName, branding } = useAppBranding();
   const isPrivacy = documentKey === "privacy";
 
   return (
     <div className="legal-page">
       <header className="landing-nav">
         <Link to="/" className="landing-brand">
-          <HeartPulse size={20} strokeWidth={2.5} />
-          <strong>{appName}</strong>
+          <BrandLogo size={20} strokeWidth={2.5} />
+          <strong>{branding?.headerBrandName || appName}</strong>
         </Link>
 
         <div className="landing-nav-center">
@@ -134,7 +135,7 @@ function LegalLayout({ documentKey }) {
       <footer className="landing-footer">
         <div className="landing-footer-inner">
           <div className="landing-footer-brand">
-            <HeartPulse size={20} />
+            <BrandLogo size={20} />
             <strong>{appName}</strong>
           </div>
           <p className="landing-footer-note">

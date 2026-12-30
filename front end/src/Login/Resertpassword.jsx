@@ -4,6 +4,7 @@ import clinicBg from '../assests/clinic-bg.jpg';
 import './styles/Auth.css';
 import { apiUrl } from '../config/api';
 import { useAppBranding } from '../config/appBranding';
+import BrandLogo from '../components/BrandLogo';
 import { useToast } from '../components/ToastProvider';
 import { validateStrongPassword } from '../utils/validation';
 
@@ -56,7 +57,7 @@ const resetPasswordRequestBodies = (email, token, password, confirmPassword) => 
 
 const ResetPassword = () => {
   const toast = useToast();
-  const { appName } = useAppBranding();
+  const { appName, branding } = useAppBranding();
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showNewPassword, setShowNewPassword] = useState(false);
@@ -178,10 +179,10 @@ const ResetPassword = () => {
 
       <div className="auth-card">
         <div className="auth-logo" aria-hidden="true">
-          <LogoIcon />
+          {branding?.resolvedLogoUrl ? <BrandLogo size={32} /> : <LogoIcon />}
         </div>
 
-        <h2>Reset Password</h2>
+        <h2>{branding?.resetPasswordHeading || 'Reset Password'}</h2>
         <p className="subtitle">Enter your new password below</p>
 
         <form className="auth-form" onSubmit={handleReset} noValidate>
@@ -251,7 +252,7 @@ const ResetPassword = () => {
         </Link>
 
         <div className="auth-footer">
-          © {new Date().getFullYear()} {appName} • Secure Admin Access
+          {branding?.copyrightText || `© ${new Date().getFullYear()} ${appName} • Secure Admin Access`}
         </div>
       </div>
     </div>
