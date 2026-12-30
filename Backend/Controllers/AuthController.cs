@@ -262,6 +262,14 @@ public class AuthController : ControllerBase
             return Unauthorized(new { message = "Admin account is inactive or unavailable." });
         }
 
+        if (!admin.EmailVerified)
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, new
+            {
+                message = "Verify your email before refreshing your token."
+            });
+        }
+
         // Do not issue a refreshed Admin token until password setup is complete.
         if (admin.MustChangePassword)
         {

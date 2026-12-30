@@ -675,8 +675,9 @@ internal sealed class TestCmsFixture : IDisposable
     public void Dispose()
     {
         Services.Dispose();
+        _keeperConnection.Close();
+        SqliteConnection.ClearPool(_keeperConnection);
         _keeperConnection.Dispose();
-        SqliteConnection.ClearAllPools();
         foreach (var path in new[] { _dbPath, _dbPath + "-wal", _dbPath + "-shm" })
         {
             try

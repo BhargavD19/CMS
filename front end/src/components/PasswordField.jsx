@@ -17,6 +17,7 @@ function PasswordField({ className = "", wrapperClassName = "", ...props }) {
         className="password-field-toggle"
         onClick={() => setVisible((current) => !current)}
         aria-label={visible ? "Hide password" : "Show password"}
+        aria-pressed={visible}
         title={visible ? "Hide password" : "Show password"}
         disabled={props.disabled}
       >

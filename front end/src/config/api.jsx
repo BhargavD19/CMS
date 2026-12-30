@@ -1,3 +1,4 @@
+/* global globalThis */
 const DEFAULT_API_BASE_URL = "";
 const DEFAULT_API_ASSET_BASE_URL = DEFAULT_API_BASE_URL;
 export const CMS_GLOBAL_SETTINGS_KEY = "cms_global_settings";
@@ -119,6 +120,7 @@ export const PATIENT_API = {
 export const API_ENDPOINTS = {
   auth: {
     login: "Auth/login",
+    refreshToken: "Auth/refresh-token",
     logout: "Auth/logout",
     me: "Auth/me",
     forgotPassword: "Auth/forgot-password",
@@ -494,9 +496,11 @@ export const PAYMENT_API_CONTRACTS = {
       "name",
       "email",
       "mobileNumber",
-      "password"
+      "password",
+      "acceptTerms"
     ],
     "required": [
+      "acceptTerms",
       "email",
       "mobileNumber",
       "name",

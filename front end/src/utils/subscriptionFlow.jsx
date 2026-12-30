@@ -196,17 +196,21 @@ export const getAdminSubscriptionAccount = () => {
 export const hasVerifiedAdminSession = () =>
   Boolean(getAdminSubscriptionAccount());
 
-export const getSubscriptionReturnPath = (candidate) => {
-  const path =
-    candidate ||
-    sessionStorage.getItem(
-      SUBSCRIPTION_RETURN_PATH_KEY
-    ) ||
-    "";
+export const sanitizeSubscriptionReturnPath = (candidate) => {
+  const raw = String(candidate || "").trim();
+  if (!raw || raw.startsWith("//") || /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(raw) || raw.includes("\\")) {
+    return "";
+  }
+  return /^\/(?:plans|subscribe\/[1-9]\d*)$/.test(raw) ? raw : "";
+};
 
-  return /^\/(?:plans|subscribe\/[1-9]\d*)$/.test(path)
-    ? path
-    : "";
+export const getSubscriptionReturnPath = (candidate) => {
+  const hasExplicitCandidate = candidate !== undefined && candidate !== null && String(candidate).trim() !== "";
+  if (hasExplicitCandidate) {
+    return sanitizeSubscriptionReturnPath(candidate);
+  }
+  const stored = sessionStorage.getItem(SUBSCRIPTION_RETURN_PATH_KEY) || "";
+  return sanitizeSubscriptionReturnPath(stored);
 };
 
 export const rememberSubscriptionPlan = (plan) => {
@@ -217,11 +221,7 @@ export const rememberSubscriptionPlan = (plan) => {
     return;
   }
 
-  sessionStorage.setItem(
-    "cmsSelectedSubscriptionPlan",
-    JSON.stringify(plan)
-  );
-
+  sessionStorage.removeItem("cmsSelectedSubscriptionPlan");
   sessionStorage.setItem(
     SUBSCRIPTION_RETURN_PATH_KEY,
     `/subscribe/${Number(plan.id)}`
@@ -290,27 +290,22 @@ export const fetchAdminSubscriptionAccount =
 
 export const getAdminSubscriptionDestination =
   async (candidate) => {
+    const candidateReturnPath = sanitizeSubscriptionReturnPath(candidate);
+    const storedReturnPath = getSubscriptionReturnPath();
+    const resolvedReturnPath = candidateReturnPath || storedReturnPath;
+
     if (!getStoredHospitalId()) {
-      sessionStorage.removeItem(
-        SUBSCRIPTION_RETURN_PATH_KEY
-      );
-
-      sessionStorage.removeItem(
-        "cmsSelectedSubscriptionPlan"
-      );
-
+      if (resolvedReturnPath && /^\/subscribe\/[1-9]\d*$/.test(resolvedReturnPath)) {
+        sessionStorage.setItem(SUBSCRIPTION_RETURN_PATH_KEY, resolvedReturnPath);
+      }
+      sessionStorage.removeItem("cmsSelectedSubscriptionPlan");
       return "/clinic/setup";
     }
 
-    const returnPath =
-      getSubscriptionReturnPath(candidate);
+    sessionStorage.removeItem(SUBSCRIPTION_RETURN_PATH_KEY);
 
-    sessionStorage.removeItem(
-      SUBSCRIPTION_RETURN_PATH_KEY
-    );
-
-    if (returnPath) {
-      return returnPath;
+    if (resolvedReturnPath) {
+      return resolvedReturnPath;
     }
 
     try {

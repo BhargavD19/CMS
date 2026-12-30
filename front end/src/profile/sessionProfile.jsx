@@ -1,5 +1,5 @@
-import { recordAuditLog } from "../pages/SUPERADMIN/superAdminApi";
-import { apiUrl } from "../config/api";
+import { canWriteRemoteAuditLog, recordAuditLog } from "../pages/SUPERADMIN/superAdminApi";
+import { apiUrl, getApiSessionToken, readJwtClaims, readJwtRole } from "../config/api";
 
 const getSessionValue = (key) =>
   sessionStorage.getItem(key) || localStorage.getItem(key) || "";
@@ -71,7 +71,24 @@ export const clearAllSessions = () => {
 };
 
 export const logoutAndClearSessions = async (roleType = "admin") => {
-  const role = String(getSessionValue("adminRole") || getSessionValue("doctorRole") || getSessionValue("receptionistRole") || getSessionValue("nurseRole") || getSessionValue("labRole") || getSessionValue("pharmacistRole") || getSessionValue("patientRole") || getSessionValue("userRole") || "").trim();
+  const token = getApiSessionToken() || getRoleSessionToken(roleType);
+  const claims = readJwtClaims(token);
+  const tokenRole = readJwtRole(claims);
+  const isTokenValid = Boolean(
+    token && claims && (!claims.exp || Number(claims.exp) > Date.now() / 1000)
+  );
+  const role = String(
+    tokenRole ||
+      getSessionValue("adminRole") ||
+      getSessionValue("doctorRole") ||
+      getSessionValue("receptionistRole") ||
+      getSessionValue("nurseRole") ||
+      getSessionValue("labRole") ||
+      getSessionValue("pharmacistRole") ||
+      getSessionValue("patientRole") ||
+      getSessionValue("userRole") ||
+      ""
+  ).trim();
   const name = String(
     getSessionValue("adminName") ||
       getSessionValue("doctorName") ||
@@ -94,8 +111,9 @@ export const logoutAndClearSessions = async (roleType = "admin") => {
     .trim()
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "");
-  const canPostRemoteAudit =
-    normalizedAuditRole === "admin" || normalizedAuditRole === "superadmin";
+  const mayNeedRemoteAudit =
+    isTokenValid &&
+    (normalizedAuditRole === "admin" || normalizedAuditRole === "superadmin");
   const payload = {
       userName: name,
       action: `${name} logged out`,
@@ -106,11 +124,29 @@ export const logoutAndClearSessions = async (roleType = "admin") => {
   };
 
   try {
-    // Start both requests while the current session is still available.
-    await Promise.allSettled([
-      canPostRemoteAudit ? Promise.resolve().then(() => recordAuditLog(payload)) : Promise.resolve(),
-      Promise.resolve().then(() => fetch(apiUrl("Auth/logout"), { method: "POST" })),
-    ]);
+    // Only post to operational /api/AuditLogs when authorized (SuperAdmin or active CMS Admin);
+    // backend /api/Auth/logout always records authoritative logout timing across all roles.
+    const logoutTask = isTokenValid
+      ? Promise.resolve().then(() =>
+          fetch(apiUrl("Auth/logout"), {
+            method: "POST",
+            headers: {
+              "ngrok-skip-browser-warning": "true",
+              Authorization: `Bearer ${token}`,
+            },
+          })
+        )
+      : Promise.resolve();
+
+    const auditTask = mayNeedRemoteAudit
+      ? Promise.resolve().then(async () => {
+          if (await canWriteRemoteAuditLog(token)) {
+            await recordAuditLog(payload, { canWriteRemote: true, token });
+          }
+        })
+      : Promise.resolve();
+
+    await Promise.allSettled([auditTask, logoutTask]);
   } finally {
     clearAllSessions();
   }

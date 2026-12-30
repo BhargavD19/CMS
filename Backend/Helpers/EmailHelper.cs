@@ -46,7 +46,7 @@ public class EmailHelper
         await SendHtmlAsync(toEmail, subject, body);
     }
 
-    public async Task SendAdminRegistrationOtp(string toEmail, string otp)
+    public virtual async Task SendAdminRegistrationOtp(string toEmail, string otp)
     {
         if (string.IsNullOrWhiteSpace(otp) || otp.Length != 6 ||
             !System.Linq.Enumerable.All(otp, char.IsDigit))

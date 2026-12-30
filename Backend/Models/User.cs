@@ -60,6 +60,12 @@ public class User
     // explicitly created with EmailVerified=false until registration OTP succeeds.
     public bool EmailVerified { get; set; } = true;
 
+    // Server-generated UTC timestamp when the account accepted legal terms/privacy.
+    // Existing users remain null unless explicitly accepted.
+    public DateTime? TermsAcceptedAtUtc { get; set; }
+
+    public string? AcceptedPolicyVersion { get; set; }
+
     // =====================================================
     // CREATED DATE
     // =====================================================

@@ -19,6 +19,7 @@ import {
   fetchSubscriptionHistory,
   fetchMySubscription,
   rememberSubscriptionPlan,
+  sanitizeSubscriptionReturnPath,
   SUBSCRIPTION_RETURN_PATH_KEY,
   getSubscriptionPurchaseId,
   initiateSubscriptionPayment,
@@ -173,8 +174,15 @@ export default function SubscriptionCheckoutPage() {
     }
     fetchAdminSubscriptionAccount().then(value => {
       if (!active) return;
-      if (!localStorage.getItem("hospitalId")) {
-        sessionStorage.removeItem(SUBSCRIPTION_RETURN_PATH_KEY);
+      const assignedHospitalId =
+        value?.hospitalId ||
+        localStorage.getItem("hospitalId") ||
+        sessionStorage.getItem("hospitalId");
+      if (!assignedHospitalId) {
+        const safePath = sanitizeSubscriptionReturnPath(`/subscribe/${planId}`);
+        if (safePath) {
+          sessionStorage.setItem(SUBSCRIPTION_RETURN_PATH_KEY, safePath);
+        }
         sessionStorage.removeItem("cmsSelectedSubscriptionPlan");
         navigate("/clinic/setup", { replace: true });
         return;
@@ -184,7 +192,7 @@ export default function SubscriptionCheckoutPage() {
       if (active) setAccountError(failure.message || "Unable to verify your Admin session. Sign in again to continue.");
     }).finally(() => { if (active) setAccountLoading(false); });
     return () => { active = false; };
-  }, [navigate]);
+  }, [navigate, planId]);
 
   useEffect(() => {
     let active = true;
@@ -198,7 +206,11 @@ export default function SubscriptionCheckoutPage() {
         const selected = activePlans.find((item) => String(item.id) === String(planId));
         setPlans(activePlans);
         setPlan(selected);
-        if (selected) rememberSubscriptionPlan(selected);
+        if (selected) {
+          rememberSubscriptionPlan(selected);
+        } else if (sessionStorage.getItem(SUBSCRIPTION_RETURN_PATH_KEY) === `/subscribe/${planId}`) {
+          sessionStorage.removeItem(SUBSCRIPTION_RETURN_PATH_KEY);
+        }
         setPaymentMethods(paymentOptions.methods);
         setGatewayConfigured(paymentOptions.gatewayConfigured);
         setPaymentMethod((current) =>

@@ -1,6 +1,6 @@
-﻿import React, { useEffect, useMemo, useState } from "react";
+﻿import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Save } from "lucide-react";
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { API_ENDPOINTS, apiUrl } from "../../../config/api";
 import { useToast } from "../../../components/ToastProvider";
 import {
@@ -23,8 +23,12 @@ import {
 } from "../../../utils/validation";
 import { getJsonHeaders, parseErrorMessage } from "../../../utils/branchApi";
 import { formatClinicName } from "../../../utils/clinicDisplay";
-import { refreshAdminSession } from "../../../utils/adminAuthSession";
-import { getAdminSubscriptionDestination, SUBSCRIPTION_RETURN_PATH_KEY } from "../../../utils/subscriptionFlow";
+import { fetchCurrentAdminProfile, refreshAdminSession } from "../../../utils/adminAuthSession";
+import { syncRolePermissionsFromBackend } from "../../../utils/rolePermissions";
+import {
+  getAdminSubscriptionDestination,
+  getSubscriptionReturnPath,
+} from "../../../utils/subscriptionFlow";
 import "./AdminClinicSetup.css";
 
 const emptyClinic = {
@@ -72,15 +76,81 @@ const hasAdminSession = () => {
   return Boolean(token) && ["admin", "clinicadmin"].includes(role);
 };
 
+const persistClinicSession = (nextClinicId, nextClinicName) => {
+  if (nextClinicId) {
+    localStorage.setItem("hospitalId", String(nextClinicId));
+    localStorage.setItem("clinicId", String(nextClinicId));
+    sessionStorage.setItem("hospitalId", String(nextClinicId));
+    sessionStorage.setItem("clinicId", String(nextClinicId));
+  }
+  if (nextClinicName) {
+    localStorage.setItem("hospitalName", nextClinicName);
+    localStorage.setItem("clinicName", nextClinicName);
+    localStorage.setItem("assignedClinic", nextClinicName);
+    sessionStorage.setItem("hospitalName", nextClinicName);
+    sessionStorage.setItem("clinicName", nextClinicName);
+    sessionStorage.setItem("assignedClinic", nextClinicName);
+  }
+};
+
+const completeClinicOnboarding = async (nextClinicId, nextClinicName, navigate) => {
+  persistClinicSession(nextClinicId, nextClinicName);
+  const refreshed = await refreshAdminSession();
+  const resolvedHospitalId = refreshed?.hospitalId || nextClinicId;
+  const resolvedProfile = refreshed?.profile || {};
+  await syncRolePermissionsFromBackend(
+    {
+      id: resolvedProfile.userId,
+      userId: resolvedProfile.userId,
+      adminUserId: resolvedProfile.userId,
+      email: resolvedProfile.email || sessionStorage.getItem("adminEmail") || localStorage.getItem("adminEmail") || "",
+      name: resolvedProfile.name || sessionStorage.getItem("adminName") || localStorage.getItem("adminName") || "",
+      hospitalId: resolvedHospitalId,
+      clinicId: resolvedHospitalId,
+      role: "Admin",
+      roleType: "admin",
+    },
+    { force: true }
+  );
+  sessionStorage.removeItem("cmsSelectedSubscriptionPlan");
+  const destination = await getAdminSubscriptionDestination();
+  navigate(destination, { replace: true });
+};
+
 function AdminClinicSetup() {
   const navigate = useNavigate();
   const toast = useToast();
+  const submitLock = useRef(false);
   const [form, setForm] = useState(emptyClinic);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
+  const [refreshFailed, setRefreshFailed] = useState(false);
   const [fieldErrors, setFieldErrors] = useState({});
   const [areaOptions, setAreaOptions] = useState([]);
+
+  useEffect(() => {
+    if (!hasAdminSession()) return undefined;
+    let active = true;
+    fetchCurrentAdminProfile()
+      .then(async (profile) => {
+        if (!active || submitLock.current) return;
+        const assignedHospitalId = profile?.hospitalId ?? profile?.HospitalId;
+        if (assignedHospitalId) {
+          await completeClinicOnboarding(
+            assignedHospitalId,
+            profile?.hospitalName || profile?.HospitalName || "Clinic",
+            navigate
+          );
+        }
+      })
+      .catch(() => {
+        // Leave form active when profile lookup has no clinic yet or session check fails cleanly.
+      });
+    return () => {
+      active = false;
+    };
+  }, [navigate]);
 
   const selectedDistricts = useMemo(
     () => Array.from(new Set([...getDistrictsForState(form.addressParts?.state), form.addressParts?.city].filter(Boolean))),
@@ -193,6 +263,7 @@ function AdminClinicSetup() {
 
   const handleSubmit = async (event) => {
     event.preventDefault();
+    if (submitLock.current || saving) return;
     if (!hasAdminSession()) {
       const message = "Sign in with your verified Admin account before creating a clinic.";
       setError(message);
@@ -206,9 +277,11 @@ function AdminClinicSetup() {
       return;
     }
 
+    submitLock.current = true;
     setSaving(true);
     setError("");
     setSuccess("");
+    setRefreshFailed(false);
 
     try {
       const payload = buildClinicPayload(form);
@@ -224,39 +297,29 @@ function AdminClinicSetup() {
       const nextClinicId = readCreatedClinicId(data);
       const nextClinicName = formatClinicName(readCreatedClinicName(data, payload.name), "Clinic");
 
-      if (nextClinicId) {
-        localStorage.setItem("hospitalId", String(nextClinicId));
-        localStorage.setItem("clinicId", String(nextClinicId));
-        sessionStorage.setItem("hospitalId", String(nextClinicId));
-        sessionStorage.setItem("clinicId", String(nextClinicId));
-      }
-      localStorage.setItem("hospitalName", nextClinicName);
-      localStorage.setItem("clinicName", nextClinicName);
-      localStorage.setItem("assignedClinic", nextClinicName);
-      sessionStorage.setItem("hospitalName", nextClinicName);
-      sessionStorage.setItem("clinicName", nextClinicName);
-      sessionStorage.setItem("assignedClinic", nextClinicName);
-
-      try {
-        await refreshAdminSession();
-      } catch {
-        // Subscription destination check handles re-auth if refresh fails.
-      }
-
       const message = "Clinic created successfully.";
       setSuccess(message);
       toast.success(message);
-      sessionStorage.removeItem(SUBSCRIPTION_RETURN_PATH_KEY);
-      sessionStorage.removeItem("cmsSelectedSubscriptionPlan");
-      navigate(await getAdminSubscriptionDestination(), { replace: true });
+
+      try {
+        await completeClinicOnboarding(nextClinicId, nextClinicName, navigate);
+      } catch (refreshError) {
+        setRefreshFailed(true);
+        const fallbackMessage = refreshError?.message || "Unable to refresh Admin session. Sign in again to continue.";
+        setError(fallbackMessage);
+        toast.error(fallbackMessage);
+      }
     } catch (requestError) {
       const message = requestError.message || "Unable to create clinic.";
       setError(message);
       toast.error(message);
     } finally {
+      submitLock.current = false;
       setSaving(false);
     }
   };
+
+  const loginReturnTarget = getSubscriptionReturnPath() || "/plans";
 
   return (
     <div className="admin-clinic-setup-page">
@@ -268,7 +331,19 @@ function AdminClinicSetup() {
       </div>
 
       <form className="sa-form-card sa-clinic-form admin-clinic-setup-card" onSubmit={handleSubmit} noValidate>
-        {error ? <div className="sa-state sa-state--error">{error}</div> : null}
+        {error ? (
+          <div className="sa-state sa-state--error" role="alert">
+            <span>{error}</span>
+            {refreshFailed ? (
+              <>
+                {" "}
+                <Link to="/login" state={{ from: loginReturnTarget }}>
+                  Sign in to continue
+                </Link>
+              </>
+            ) : null}
+          </div>
+        ) : null}
         {success ? <div className="sa-state sa-state--success">{success}</div> : null}
 
         <div className="sa-form-grid">
