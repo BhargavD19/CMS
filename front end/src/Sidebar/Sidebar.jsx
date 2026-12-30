@@ -27,6 +27,8 @@ import "./Sidebar.css";
 import { getRoleSessionToken, getRoleProfile } from "../profile/sessionProfile";
 import { getClinicDisplayName } from "../utils/clinicDisplay";
 import { getDefaultClinicLogo, useClinicInvoiceBranding } from "../utils/clinicBranding";
+import { useAppBranding } from "../config/appBranding";
+import BrandLogo from "../components/BrandLogo";
 import { filterItemsByViewPermission, hasAnySavedModulePermissions, useRolePermissionsSync } from "../utils/rolePermissions";
 import { fetchMySubscription } from "../utils/subscriptionFlow";
 
@@ -126,10 +128,11 @@ function Sidebar({ collapsed = false }) {
   }, [baseNavItems, isPatient, isSuperAdmin, isAdmin, permissionsLoading, profile]);
 
   const clinicId = getProfileClinicId(profile);
+  const { branding } = useAppBranding();
   const brandName = isSuperAdmin
-    ? "Super Admin"
+    ? (branding?.dashboardBranding || "Super Admin")
     : isPatient
-      ? "Patient Portal"
+      ? (branding?.patientPortalBranding || "Patient Portal")
       : clinicId
         ? getClinicDisplayName(profile, "Clinic")
         : "Clinic Setup Pending";
@@ -145,7 +148,7 @@ function Sidebar({ collapsed = false }) {
   const defaultSidebarLogoUrl = getDefaultClinicLogo(brandName, clinicId);
   const sidebarLogoUrl = !isSuperAdmin && !isPatient
     ? clinicBranding.logoUrl || defaultSidebarLogoUrl
-    : "";
+    : branding?.resolvedLogoUrl || "";
 
   return (
     <>
@@ -162,13 +165,15 @@ function Sidebar({ collapsed = false }) {
                 event.currentTarget.src = defaultSidebarLogoUrl;
               }}
             />
+          ) : (isSuperAdmin || isPatient) ? (
+            <BrandLogo size={20} className="brand-icon" />
           ) : (
             <Activity size={20} className="brand-icon" />
           )}
         </div>
         <div className="sidebar-brand-text">
           <h3 title={brandName}>{brandName}</h3>
-          <span>{isSuperAdmin ? "Super Admin Console" : "Admin Console"}</span>
+          <span>{isSuperAdmin ? (branding?.appTagline || "Super Admin Console") : "Admin Console"}</span>
         </div>
       </div>
 

@@ -13,11 +13,13 @@ namespace AuthDemo.Controllers;
 public class SettingsController : ControllerBase
 {
     private readonly AppDbContext _context;
+    private readonly IWebHostEnvironment? _environment;
     private const string MaskedSecret = "********";
 
-    public SettingsController(AppDbContext context)
+    public SettingsController(AppDbContext context, IWebHostEnvironment? environment = null)
     {
         _context = context;
+        _environment = environment;
     }
 
     private async Task<Setting> GetOrCreateSetting()
@@ -63,6 +65,7 @@ public class SettingsController : ControllerBase
             return Ok(new
             {
                 general = (object?)null,
+                branding = AuthDemo.Helpers.AppBrandingHelper.BuildAdminBranding(null),
                 email = (object?)null,
                 sms = (object?)null,
                 payment = (object?)null
@@ -72,6 +75,7 @@ public class SettingsController : ControllerBase
         return Ok(new
         {
             general = BuildGeneralResponse(setting),
+            branding = AuthDemo.Helpers.AppBrandingHelper.BuildAdminBranding(setting),
             email = BuildEmailResponse(setting),
             sms = BuildSmsResponse(setting),
             payment = BuildPaymentResponse(setting)
@@ -79,7 +83,7 @@ public class SettingsController : ControllerBase
     }
 
     // =====================================================
-    // GENERAL SETTINGS
+    // GENERAL & BRANDING SETTINGS
     // =====================================================
 
     [AllowAnonymous]
@@ -87,8 +91,143 @@ public class SettingsController : ControllerBase
     [HttpGet("public")]
     public async Task<IActionResult> GetPublic(CancellationToken cancellationToken)
     {
-        var appName = await AuthDemo.Helpers.AppBrandingHelper.ResolveAppNameAsync(_context, cancellationToken);
-        return Ok(new { appName });
+        var publicBranding = await AuthDemo.Helpers.AppBrandingHelper.ResolvePublicBrandingAsync(_context, cancellationToken);
+        return Ok(publicBranding);
+    }
+
+    [HttpGet("branding")]
+    public async Task<IActionResult> GetBranding()
+    {
+        var setting = await _context.Settings
+            .AsNoTracking()
+            .FirstOrDefaultAsync();
+
+        return Ok(AuthDemo.Helpers.AppBrandingHelper.BuildAdminBranding(setting));
+    }
+
+    [HttpPost("branding")]
+    public Task<IActionResult> CreateOrUpdateBranding([FromBody] AuthDemo.DTOs.BrandingSettingsPayload? request)
+        => SaveBrandingAsync(request);
+
+    [HttpPut("branding")]
+    public Task<IActionResult> UpdateBranding([FromBody] AuthDemo.DTOs.BrandingSettingsPayload? request)
+        => SaveBrandingAsync(request);
+
+    [HttpPost("branding/reset")]
+    public async Task<IActionResult> ResetBranding()
+    {
+        var setting = await GetOrCreateSettingForBrandingAsync();
+        var previous = AuthDemo.Helpers.AppBrandingHelper.ParseStoredBranding(setting);
+
+        setting.ApplicationName = AuthDemo.Helpers.AppBrandingHelper.DefaultApplicationName;
+        setting.BrandingConfigJson = null;
+        setting.UpdatedAt = DateTime.UtcNow;
+
+        await _context.SaveChangesAsync();
+
+        var webRoot = ResolveWebRootPath();
+        AuthDemo.Helpers.AppBrandingHelper.CleanupSupersededUploadedAsset(webRoot, previous.LogoUrl, "");
+        AuthDemo.Helpers.AppBrandingHelper.CleanupSupersededUploadedAsset(webRoot, previous.FaviconUrl, "");
+
+        return Ok(new
+        {
+            message = "Branding settings reset to default values.",
+            branding = AuthDemo.Helpers.AppBrandingHelper.BuildAdminBranding(setting)
+        });
+    }
+
+    [HttpPost("branding/asset")]
+    [RequestSizeLimit(AuthDemo.Helpers.AppBrandingHelper.MaxAssetSizeBytes)]
+    public async Task<IActionResult> UploadBrandingAsset([FromForm] IFormFile? file, [FromForm] string? assetType)
+    {
+        if (!AuthDemo.Helpers.AppBrandingHelper.ValidateUploadedAsset(
+                file,
+                assetType,
+                out var normalizedType,
+                out var ext,
+                out var validationError))
+        {
+            return BadRequest(new { message = validationError });
+        }
+
+        var webRoot = ResolveWebRootPath();
+        var uploadDir = System.IO.Path.Combine(webRoot, "uploads", "branding");
+        System.IO.Directory.CreateDirectory(uploadDir);
+
+        var fileName = $"{normalizedType}-{Guid.NewGuid():N}{ext}";
+        var fullPath = System.IO.Path.Combine(uploadDir, fileName);
+
+        await using (var stream = new System.IO.FileStream(fullPath, System.IO.FileMode.CreateNew))
+        {
+            await file!.CopyToAsync(stream);
+        }
+
+        var url = $"{AuthDemo.Helpers.AppBrandingHelper.BrandingUploadPrefix}{fileName}";
+        return Ok(new
+        {
+            message = "Branding asset uploaded successfully.",
+            assetType = normalizedType,
+            url,
+            fileName
+        });
+    }
+
+    private async Task<IActionResult> SaveBrandingAsync(AuthDemo.DTOs.BrandingSettingsPayload? request)
+    {
+        var setting = await GetOrCreateSettingForBrandingAsync();
+        var previous = AuthDemo.Helpers.AppBrandingHelper.ParseStoredBranding(setting);
+
+        var normalized = AuthDemo.Helpers.AppBrandingHelper.NormalizeIncomingBranding(
+            request,
+            setting.ApplicationName ?? AuthDemo.Helpers.AppBrandingHelper.DefaultApplicationName,
+            out var validationError);
+
+        if (normalized == null)
+        {
+            return BadRequest(new { message = validationError ?? "Invalid branding settings." });
+        }
+
+        setting.ApplicationName = normalized.AppName;
+        setting.BrandingConfigJson = AuthDemo.Helpers.AppBrandingHelper.SerializeBranding(normalized);
+        setting.UpdatedAt = DateTime.UtcNow;
+
+        await _context.SaveChangesAsync();
+
+        var webRoot = ResolveWebRootPath();
+        AuthDemo.Helpers.AppBrandingHelper.CleanupSupersededUploadedAsset(webRoot, previous.LogoUrl, normalized.LogoUrl);
+        AuthDemo.Helpers.AppBrandingHelper.CleanupSupersededUploadedAsset(webRoot, previous.FaviconUrl, normalized.FaviconUrl);
+
+        return Ok(new
+        {
+            message = "Branding settings saved.",
+            branding = AuthDemo.Helpers.AppBrandingHelper.BuildAdminBranding(setting)
+        });
+    }
+
+    private async Task<Setting> GetOrCreateSettingForBrandingAsync()
+    {
+        var setting = await _context.Settings.FirstOrDefaultAsync();
+        if (setting != null)
+            return setting;
+
+        setting = new Setting
+        {
+            ApplicationName = AuthDemo.Helpers.AppBrandingHelper.DefaultApplicationName,
+            Timezone = "Asia/Kolkata",
+            Currency = "INR",
+            GeneralStatus = "Active",
+            UpdatedAt = DateTime.UtcNow
+        };
+        _context.Settings.Add(setting);
+        return setting;
+    }
+
+    private string ResolveWebRootPath()
+    {
+        if (!string.IsNullOrWhiteSpace(_environment?.WebRootPath))
+            return _environment!.WebRootPath;
+
+        return System.IO.Path.Combine(System.IO.Directory.GetCurrentDirectory(), "wwwroot");
     }
 
     [HttpGet("general")]

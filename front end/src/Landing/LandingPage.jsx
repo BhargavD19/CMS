@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import cleanVideo from "../assests/clean_video.mp4";
 import { useAppBranding } from "../config/appBranding";
+import BrandLogo from "../components/BrandLogo";
 import "./LandingPage.css";
 
 // Public overview content only; clinic records remain inside authenticated portals.
@@ -43,9 +44,11 @@ const flow = [
 ];
 
 function LandingPage() {
-  const { appName } = useAppBranding();
+  const { appName, branding } = useAppBranding();
   const videoRef = useRef(null);
   const [isVideoLoaded, setIsVideoLoaded] = useState(false);
+  const isDefaultHeroTitle =
+    String(branding?.heroHeading || "").trim() === "One Workspace, From Booking to Billing.";
 
   return (
     <main className="landing-page">
@@ -73,10 +76,15 @@ function LandingPage() {
         <header className="landing-nav" aria-label="Primary Navigation">
           <Link className="landing-brand" to="/">
             <span className="landing-brand-mark">
-              <HeartPulse size={24} strokeWidth={2.5} />
+              <BrandLogo size={24} strokeWidth={2.5} />
             </span>
             <span className="landing-brand-text">
-              <strong>{appName}</strong>
+              <strong>{branding?.headerBrandName || appName}</strong>
+              {branding?.headerTagline ? (
+                <small style={{ display: "block", fontSize: 11, fontWeight: 500, color: "rgba(255,255,255,0.78)" }}>
+                  {branding.headerTagline}
+                </small>
+              ) : null}
             </span>
           </Link>
 
@@ -97,31 +105,39 @@ function LandingPage() {
         {/* HERO CONTENT */}
         <div className="landing-hero-layout" id="top">
           <div className="landing-hero-content">
-            <div className="landing-hero-kicker"><span className="landing-status-dot" />CONNECTED CARE OPERATIONS</div>
+            {branding?.heroBadgeText ? (
+              <div className="landing-hero-kicker"><span className="landing-status-dot" />{branding.heroBadgeText}</div>
+            ) : null}
             <h1 className="landing-hero-title">
-              One Workspace,<br />
-              <span className="landing-gradient-text">From Booking to Billing.</span>
+              {isDefaultHeroTitle ? (
+                <>
+                  One Workspace,<br />
+                  <span className="landing-gradient-text">From Booking to Billing.</span>
+                </>
+              ) : (
+                branding?.heroHeading || "One Workspace, From Booking to Billing."
+              )}
             </h1>
             <p className="landing-hero-copy">
-              Bring administration, reception, doctors, nurses, laboratory staff,
-              pharmacists, and patients together throughout every visit.
+              {branding?.heroDescription ||
+                "Bring administration, reception, doctors, nurses, laboratory staff, pharmacists, and patients together throughout every visit."}
             </p>
             <div className="landing-hero-actions">
-              <Link to="/login" className="landing-cta landing-cta-primary"><span>Access Staff Portal</span><ArrowRight size={18} /></Link>
-              <Link to="/register/patient" className="landing-cta landing-cta-secondary"><span>Register New Patient</span></Link>
+              <Link to="/login" className="landing-cta landing-cta-primary"><span>{branding?.staffPortalButtonText || "Access Staff Portal"}</span><ArrowRight size={18} /></Link>
+              <Link to="/register/patient" className="landing-cta landing-cta-secondary"><span>{branding?.patientRegisterButtonText || "Register New Patient"}</span></Link>
             </div>
             <div className="landing-hero-trust"><span>✦ Secure</span><span>⌁ Scalable</span><span>▱ Multi-Branch</span><span>♟ Role-Based Access</span></div>
           </div>
-          <div className="landing-dashboard-scene" aria-label={`${appName} dashboard preview`}>
+          <div className="landing-dashboard-scene" aria-label={`${branding?.dashboardPreviewBrandName || appName} dashboard preview`}>
             <span className="landing-scene-pill landing-scene-pill-one" /><span className="landing-scene-shield">+</span><span className="landing-scene-pill landing-scene-pill-two" />
             <div className="landing-dashboard-window">
-              <aside><strong><HeartPulse size={17} /> {appName}</strong><b>▦ Dashboard</b><span>▧ Patients</span><span>◷ Appointments</span><span>♧ Staff</span><span>▤ Reports</span></aside>
+              <aside><strong><BrandLogo size={17} /> {branding?.dashboardPreviewBrandName || appName}</strong><b>▦ Dashboard</b><span>▧ Patients</span><span>◷ Appointments</span><span>♧ Staff</span><span>▤ Reports</span></aside>
               <div className="landing-dashboard-main"><header><strong>Good afternoon, Admin 👋</strong><small>All branches⌄</small></header>
                 <div className="landing-dashboard-stats"><div><small>Total Patients</small><strong>2,840</strong></div><div><small>Appointments</small><strong>126</strong></div><div><small>Today's Billing</small><strong>₹46,600</strong></div></div>
                 <div className="landing-dashboard-panels"><div className="landing-chart-card"><strong>Appointments Overview</strong><div className="landing-chart-bars"><i/><i/><i/><i/><i/><i/><i/></div><div className="landing-chart-line"/></div><div className="landing-queue-card"><strong>Today's Queue</strong><span>● New appointments</span><span>● In consultation</span><span>● Reports ready</span></div></div>
               </div>
             </div>
-            <div className="landing-dashboard-phone"><strong>♡ {appName}</strong><b>Today's Queue</b><span>Appointments</span><span>Patient records</span><span>Billing</span></div>
+            <div className="landing-dashboard-phone"><strong><BrandLogo size={14} /> {branding?.dashboardPreviewBrandName || appName}</strong><b>Today's Queue</b><span>Appointments</span><span>Patient records</span><span>Billing</span></div>
           </div>
         </div>
 
@@ -149,12 +165,18 @@ function LandingPage() {
         <div className="landing-section-head">
           <div className="landing-section-badge">
             <Activity size={15} />
-            <span>APPLICATION MODULES</span>
+            <span>{branding?.rolesSectionHeading || "APPLICATION MODULES"}</span>
           </div>
-          <h2>A Workspace for Each Role</h2>
+          <h2>{branding?.modulesSectionHeading || "A Workspace for Each Role"}</h2>
           <p className="landing-section-subhead">
-            Follow the work handled by each role. Available screens and actions depend on account permissions and setup.
+            {branding?.modulesSectionDescription ||
+              "Follow the work handled by each role. Available screens and actions depend on account permissions and setup."}
           </p>
+          {branding?.rolesSectionDescription ? (
+            <p className="landing-section-subhead" style={{ marginTop: 6, fontSize: 13.5, opacity: 0.85 }}>
+              {branding.rolesSectionDescription}
+            </p>
+          ) : null}
         </div>
 
         <div className="landing-module-grid">
@@ -178,12 +200,12 @@ function LandingPage() {
         <div className="landing-insight-content">
           <div className="landing-insight-badge">
             <Building2 size={16} />
-            <span>CARE MANAGEMENT</span>
+            <span>{branding?.appTagline || "CARE MANAGEMENT"}</span>
           </div>
-          <h2>Keep Operations in View</h2>
+          <h2>{branding?.featuresSectionHeading || "Keep Operations in View"}</h2>
           <p>
-            Administrators manage branches and staff, review patient appointments,
-            and use billing and revenue reports to follow daily operations.
+            {branding?.featuresSectionDescription ||
+              "Administrators manage branches and staff, review patient appointments, and use billing and revenue reports to follow daily operations."}
           </p>
           <div className="landing-insight-stats">
             <div className="insight-stat">
@@ -234,12 +256,18 @@ function LandingPage() {
         <div className="landing-footer-inner">
           <div className="landing-footer-brand">
             <span className="landing-brand-mark-small">
-              <HeartPulse size={18} />
+              <BrandLogo size={18} />
             </span>
-            <strong>{appName}</strong>
+            <strong>{branding?.footerBrandName || branding?.appFullName || appName}</strong>
           </div>
           <div className="landing-footer-meta">
-            <span>Appointments | Consultations | Lab | Pharmacy | Billing</span>
+            <span>{branding?.footerHeading || "Appointments | Consultations | Lab | Pharmacy | Billing"}</span>
+            {branding?.footerDescription ? (
+              <span style={{ display: "block", fontSize: 12, marginTop: 2 }}>{branding.footerDescription}</span>
+            ) : null}
+            {branding?.copyrightText ? (
+              <small style={{ display: "block", fontSize: 11.5, marginTop: 2, opacity: 0.8 }}>{branding.copyrightText}</small>
+            ) : null}
           </div>
           <div className="landing-footer-links">
             <Link to="/login">Staff Portal</Link>

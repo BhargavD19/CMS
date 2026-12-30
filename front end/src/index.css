@@ -202,6 +202,7 @@ html[data-cms-theme] .layout:has(.sidebar a[href="/dashboard"]) .sidebar .nav-it
 
 html[data-cms-theme] .layout:has(.superadmin-main) .user-profile-chip,
 html[data-cms-theme] .layout:has(.profile-page):has(.sidebar h3[title="Super Admin"]) .user-profile-chip,
+html[data-cms-theme] .layout:has(.profile-page):has(.sidebar a[href="/superadmin/dashboard"]) .user-profile-chip,
 html[data-cms-theme] .layout:has(.sidebar a[href="/dashboard"]) .user-profile-chip {
   background: var(--theme-primary-soft) !important;
   border-color: var(--theme-primary-glow) !important;

@@ -18,6 +18,7 @@ import {
 } from '../../utils/paymentApi';
 import { apiUrl, assetUrl, patientApiUrl, PATIENT_API } from "../../config/api";
 import { useAppBranding } from "../../config/appBranding";
+import BrandLogo from "../../components/BrandLogo";
 import { validateMobile, validateName, validateStrongPassword } from "../../utils/validation";
 import { formatIndianCurrency, formatTitleCase } from "../../utils/format";
 import {
@@ -919,7 +920,7 @@ const PATIENT_PAGE_TITLES = {
 };
 
 function PatientShell({ notifications, children, patient }) {
-  const { appName } = useAppBranding();
+  const { appName, branding } = useAppBranding();
   const navigate = useNavigate();
   const location = useLocation();
   const [menuOpen, setMenuOpen] = useState(false);
@@ -1032,11 +1033,11 @@ function PatientShell({ notifications, children, patient }) {
       <aside className={`pp-sidebar ${sidebarOpen ? "is-open" : ""} ${collapsed ? "collapsed" : ""}`}>
         <div className="pp-brand">
           <div className="pp-brand-mark">
-            <Heart size={22} />
+            {branding?.resolvedLogoUrl ? <BrandLogo size={22} /> : <Heart size={22} />}
           </div>
           <div className="pp-brand-text">
-            <strong>{appName}</strong>
-            <span>Patient Portal</span>
+            <strong>{branding?.dashboardBranding || appName}</strong>
+            <span>{branding?.patientPortalBranding || "Patient Portal"}</span>
           </div>
         </div>
 

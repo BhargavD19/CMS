@@ -1,5 +1,11 @@
 import { apiUrl, cacheGlobalSettings, getApiSessionToken, readJwtClaims, readJwtRole } from "../../config/api";
-import { DEFAULT_APP_NAME, setAppBrandingName } from "../../config/appBranding";
+import {
+  DEFAULT_APP_NAME,
+  DEFAULT_BRANDING_TEMPLATES,
+  loadAppBranding,
+  setAppBrandingConfig,
+  setAppBrandingName,
+} from "../../config/appBranding";
 import { formatUtcDateTimeIST } from "../../utils/dateTimeFormat";
 import {
   getRevenueBreakdown as getSharedRevenueBreakdown,
@@ -43,6 +49,9 @@ export const SUPER_ADMIN_API = {
   users: "users",
   settings: "settings",
   settingsGeneral: "settings/general",
+  settingsBranding: "settings/branding",
+  settingsBrandingReset: "settings/branding/reset",
+  settingsBrandingAsset: "settings/branding/asset",
   settingsEmail: "settings/email",
   settingsSms: "settings/sms",
   settingsPayment: "settings/payment",
@@ -737,15 +746,16 @@ export const superAdminRequest = async (path, options = {}) => {
   }
 
   const request = (async () => {
+  const isFormData = typeof FormData !== "undefined" && body instanceof FormData;
   const response = await fetch(apiUrl(path), {
     cache: "no-store",
     ...rest,
     headers: {
       ...getAuthenticatedHeaders(),
-      ...(body ? { "Content-Type": "application/json" } : {}),
+      ...(!isFormData && body ? { "Content-Type": "application/json" } : {}),
       ...headers,
     },
-    body: body ? JSON.stringify(body) : undefined,
+    body: isFormData ? body : body ? JSON.stringify(body) : undefined,
   });
   const payload = await readJson(response);
 
@@ -2067,6 +2077,7 @@ const defaultSettingsPayload = {
 
 const settingsSectionExists = {
   general: true,
+  branding: true,
   email: true,
   sms: true,
   payment: true,
@@ -2144,6 +2155,7 @@ const buildPaymentSettingsPayload = (settings = {}) => {
 export const normalizeSettings = (settings = {}) => {
   const payload = asObject(settings);
   const generalSource = sectionObject(payload, "general");
+  const brandingSource = asObject(payload.branding);
   const emailSource = sectionObject(payload, "email");
   const smsSource = sectionObject(payload, "sms");
   const paymentSource = sectionObject(payload, "payment");
@@ -2160,6 +2172,11 @@ export const normalizeSettings = (settings = {}) => {
       status: general.status,
       notes: general.configurationNotes,
       configurationNotes: general.configurationNotes,
+    },
+    branding: {
+      ...DEFAULT_BRANDING_TEMPLATES,
+      ...brandingSource,
+      appName: general.appName || brandingSource.appName || DEFAULT_APP_NAME,
     },
     email: {
       name: email.senderName,
@@ -3336,7 +3353,11 @@ export const updateUserStatus = async (id, status) => {
 
 export const fetchSettings = async () => {
   const settings = normalizeSettings(await superAdminRequest(SUPER_ADMIN_API.settings));
-  setAppBrandingName(settings?.general?.appName);
+  if (settings?.branding && Object.keys(settings.branding).length > 0) {
+    setAppBrandingConfig(settings.branding);
+  } else {
+    setAppBrandingName(settings?.general?.appName);
+  }
   return cacheGlobalSettings(settings);
 };
 
@@ -3385,8 +3406,64 @@ export const updateGeneralSettings = async (settings) => {
   if (updatedAppName) {
     setAppBrandingName(updatedAppName);
   }
+  loadAppBranding({ force: true }).catch(() => {});
   recordSuperAdminActivity("Updated general settings", "Settings", "General platform settings");
   return result;
+};
+
+export const fetchBrandingSettings = async () => {
+  const payload = await superAdminRequest(SUPER_ADMIN_API.settingsBranding);
+  if (payload && typeof payload === "object") {
+    setAppBrandingConfig(payload);
+  }
+  return payload;
+};
+
+export const updateBrandingSettings = async (brandingPayload = {}) => {
+  const sanitized = {};
+  for (const key of Object.keys(DEFAULT_BRANDING_TEMPLATES)) {
+    const val = brandingPayload?.[key];
+    sanitized[key] = typeof val === "string" ? val : DEFAULT_BRANDING_TEMPLATES[key];
+  }
+  const result = await saveSettingsSection(
+    "branding",
+    SUPER_ADMIN_API.settingsBranding,
+    sanitized
+  );
+  const updatedBranding = result?.branding || sanitized;
+  setAppBrandingConfig(updatedBranding);
+  loadAppBranding({ force: true }).catch(() => {});
+  recordSuperAdminActivity(
+    "Updated branding settings",
+    "Settings",
+    updatedBranding.appName || DEFAULT_APP_NAME
+  );
+  return result;
+};
+
+export const resetBrandingSettings = async () => {
+  const result = await superAdminRequest(SUPER_ADMIN_API.settingsBrandingReset, {
+    method: "POST",
+  });
+  const restored = result?.branding || DEFAULT_BRANDING_TEMPLATES;
+  setAppBrandingConfig(restored);
+  loadAppBranding({ force: true }).catch(() => {});
+  recordSuperAdminActivity(
+    "Reset branding settings to defaults",
+    "Settings",
+    DEFAULT_APP_NAME
+  );
+  return result;
+};
+
+export const uploadBrandingAsset = async (file, assetType = "logo") => {
+  const formData = new FormData();
+  formData.append("file", file);
+  formData.append("assetType", assetType === "favicon" ? "favicon" : "logo");
+  return superAdminRequest(SUPER_ADMIN_API.settingsBrandingAsset, {
+    method: "POST",
+    body: formData,
+  });
 };
 
 export const updateEmailSettings = async (settings) => {

@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 import { apiUrl } from "../../config/api";
 import { useAppBranding } from "../../config/appBranding";
+import BrandLogo from "../../components/BrandLogo";
 import clinicBg from '../../assests/clinic-bg.jpg';
 import "../../Login/styles/Auth.css";
 
@@ -130,7 +131,7 @@ const MedicalOrbits = () => (
 /* ─── Main component ─── */
 function PatientLogin() {
   const toast     = useToast();
-  const { appName } = useAppBranding();
+  const { appName, branding } = useAppBranding();
   const navigate  = useNavigate();
   const location  = useLocation();
 
@@ -259,11 +260,15 @@ function PatientLogin() {
           <X size={20} />
         </button>
         <div className="auth-logo" aria-hidden="true">
-          <Heart size={20} />
+          {branding?.resolvedLogoUrl ? <BrandLogo size={28} /> : <Heart size={20} />}
         </div>
 
-        <h2>Patient Login</h2>
-        <p className="subtitle">Welcome back to {appName}! Please login to your account.</p>
+        <h2>{branding?.patientPortalBranding ? `${branding.patientPortalBranding} Login` : "Patient Login"}</h2>
+        <p className="subtitle">
+          {branding?.loginWelcomeMessage
+            ? `${branding.loginWelcomeMessage}! Please login to your account.`
+            : `Welcome back to ${appName}! Please login to your account.`}
+        </p>
         {successMessage ? <p className="success-message">{successMessage}</p> : null}
 
         <form className="auth-form" onSubmit={handleLogin} noValidate>
@@ -319,7 +324,7 @@ function PatientLogin() {
           {errors.api ? <span className="error-message">{errors.api}</span> : null}
 
           <button type="submit" className="submit-btn" disabled={isLoading}>
-            {isLoading ? 'Signing in...' : 'Login'}
+            {isLoading ? 'Signing in...' : (branding?.loginButtonText || 'Login')}
           </button>
         </form>
 
@@ -331,7 +336,7 @@ function PatientLogin() {
         </div>
 
         <div className="auth-footer auth-footer--split">
-          <span>Your data is secure with us</span>
+          <span>{branding?.loginSecurityMessage || 'Your data is secure with us'}</span>
           <Link to="/terms-and-conditions">Terms &amp; Conditions</Link>
           <Link to="/privacy-policy">Privacy Policy</Link>
           <Link to="/forgot-password">Need help? Contact Support</Link>

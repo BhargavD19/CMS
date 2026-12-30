@@ -5846,6 +5846,9 @@ namespace AuthDemo.Migrations
                     b.Property<string>("ApplicationName")
                         .HasColumnType("longtext");
 
+                    b.Property<string>("BrandingConfigJson")
+                        .HasColumnType("longtext");
+
                     b.Property<string>("ConfigurationNotes")
                         .HasColumnType("longtext");
 

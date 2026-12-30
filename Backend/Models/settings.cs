@@ -10,6 +10,7 @@ public class Setting
     public string? Currency { get; set; }
     public string? GeneralStatus { get; set; }
     public string? ConfigurationNotes { get; set; }
+    public string? BrandingConfigJson { get; set; }
 
     // EMAIL
     public string? SenderName { get; set; }

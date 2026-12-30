@@ -4,11 +4,11 @@ import {
   ArrowRight,
   CheckCircle2,
   Clock3,
-  HeartPulse,
   ShieldCheck,
   XCircle,
 } from "lucide-react";
 import { Link, useNavigate, useParams } from "react-router-dom";
+import BrandLogo from "../components/BrandLogo";
 import {
   createSubscriptionCheckout,
   fetchSubscriptionPaymentMethods,
@@ -141,7 +141,7 @@ const getPendingInitialPurchase = (records) => (Array.isArray(records) ? records
 });
 
 export default function SubscriptionCheckoutPage() {
-  const { appName } = useAppBranding();
+  const { appName, branding } = useAppBranding();
   const { planId } = useParams();
   const navigate = useNavigate();
   const [plan, setPlan] = useState(null);
@@ -459,9 +459,9 @@ export default function SubscriptionCheckoutPage() {
     <main className="subscription-page">
       <header className="subscription-page-nav">
         <Link to="/" className="subscription-page-brand">
-          <HeartPulse size={24} />
+          <BrandLogo size={24} />
           <span>
-            <b>{appName}</b>
+            <b>{branding?.headerBrandName || appName}</b>
           </span>
         </Link>
         <Link to="/plans" className="subscription-back">

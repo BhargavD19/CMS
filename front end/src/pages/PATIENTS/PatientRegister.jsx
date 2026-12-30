@@ -11,6 +11,8 @@ import { formatTitleCase } from "../../utils/format";
 import { validateStrongPassword, validateGmail, validateMobile, validateName, validateText } from "../../utils/validation";
 import { ChevronRight, ChevronLeft, Check, Heart } from "lucide-react";
 import clinicBg from '../../assests/clinic-bg.jpg';
+import { useAppBranding } from "../../config/appBranding";
+import BrandLogo from "../../components/BrandLogo";
 import "../../Login/styles/Auth.css";
 
 const REGISTER_API = apiUrl(PATIENT_API.register);
@@ -82,6 +84,7 @@ export const validateDobValue = (value) => {
 function PatientRegister() {
   const navigate = useNavigate();
   const toast = useToast();
+  const { branding } = useAppBranding();
 
   const [currentStep, setCurrentStep] = useState(1);
   const [form, setForm] = useState({
@@ -630,11 +633,16 @@ function PatientRegister() {
       <div className="auth-veil" aria-hidden="true" />
 
       <div className={`auth-card auth-card--compact-register`}>
-        {/* <div className="auth-logo" aria-hidden="true">
-          <Heart size={20} />
-        </div> */}
+        {branding?.resolvedLogoUrl ? (
+          <div className="auth-logo" aria-hidden="true">
+            <BrandLogo size={32} />
+          </div>
+        ) : null}
 
-        <h2>Register Here</h2>
+        <h2>{branding?.registerHeading || "Register Here"}</h2>
+        {branding?.registerWelcomeMessage ? (
+          <p className="subtitle" style={{ marginBottom: 4 }}>{branding.registerWelcomeMessage}</p>
+        ) : null}
         <p className="subtitle">Step {currentStep} of 3</p>
 
         <form className="auth-form" onSubmit={handleSubmit} noValidate>

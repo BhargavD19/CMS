@@ -7,7 +7,12 @@ import "./styles/compact-spacing.css";
 import { ToastProvider } from "./components/ToastProvider";
 import { getRoleSessionToken } from "./profile/sessionProfile";
 import PermissionRoute from "./components/PermissionRoute";
-import { formatAppTitle, loadAppBranding, useAppBranding } from "./config/appBranding";
+import {
+  AppBrandingProvider,
+  formatAppTitle,
+  loadAppBranding,
+  useAppBranding,
+} from "./config/appBranding";
 import { TermsAndConditionsPage, PrivacyPolicyPage } from "./Legal/LegalPage";
 
 // Pages
@@ -124,17 +129,58 @@ function resolveRouteTitle(pathname = "/") {
   return "Portal";
 }
 
+function syncHeadLink(relSelector, href, imageType = "") {
+  if (typeof document === "undefined") return;
+  let link = document.querySelector(`head ${relSelector}`);
+  if (!link) {
+    link = document.createElement("link");
+    if (relSelector.includes("apple-touch-icon")) {
+      link.rel = "apple-touch-icon";
+    } else {
+      link.rel = "icon";
+    }
+    document.head.appendChild(link);
+  }
+  if (link.getAttribute("href") !== href) {
+    link.setAttribute("href", href);
+  }
+  if (imageType) {
+    link.setAttribute("type", imageType);
+  } else {
+    link.removeAttribute("type");
+  }
+}
+
 function AppBrandingManager() {
   const location = useLocation();
-  const { appName } = useAppBranding();
+  const { appName, branding } = useAppBranding();
 
   useEffect(() => {
     loadAppBranding().catch(() => {});
   }, []);
 
   useEffect(() => {
-    document.title = formatAppTitle(resolveRouteTitle(location.pathname), appName);
-  }, [appName, location.pathname]);
+    const titleBase = branding?.browserTitle || appName;
+    document.title = formatAppTitle(resolveRouteTitle(location.pathname), titleBase);
+  }, [appName, branding?.browserTitle, location.pathname]);
+
+  useEffect(() => {
+    const faviconHref = branding?.resolvedFaviconUrl || "/favicon.svg";
+    const isDefaultSvg = !branding?.resolvedFaviconUrl;
+    syncHeadLink('link[rel="icon"]', faviconHref, isDefaultSvg ? "image/svg+xml" : "");
+    syncHeadLink(
+      'link[rel="apple-touch-icon"]',
+      branding?.resolvedFaviconUrl || branding?.resolvedLogoUrl || "/logo192.png"
+    );
+
+    if (typeof document !== "undefined") {
+      const descMeta = document.querySelector('meta[name="description"]');
+      const nextDesc = branding?.appFullName || appName;
+      if (descMeta && nextDesc) {
+        descMeta.setAttribute("content", nextDesc);
+      }
+    }
+  }, [appName, branding?.appFullName, branding?.resolvedFaviconUrl, branding?.resolvedLogoUrl]);
 
   return null;
 }
@@ -142,9 +188,10 @@ function AppBrandingManager() {
 function App() {
   return (
     <ToastProvider>
-      <BrowserRouter>
-        <AppBrandingManager />
-        <Suspense fallback={<div className="app-route-loading">Loading...</div>}>
+      <AppBrandingProvider>
+        <BrowserRouter>
+          <AppBrandingManager />
+          <Suspense fallback={<div className="app-route-loading">Loading...</div>}>
           <Routes>
 
         {/* DEFAULT */}
@@ -244,6 +291,7 @@ function App() {
           </Routes>
         </Suspense>
       </BrowserRouter>
+      </AppBrandingProvider>
     </ToastProvider>
   );
 }
