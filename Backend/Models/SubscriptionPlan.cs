@@ -3,6 +3,9 @@ using System;
 using System.Collections.Generic;
 using System.ComponentModel.DataAnnotations;
 using System.ComponentModel.DataAnnotations.Schema;
+using System.Linq;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace AuthDemo.Models;
 
@@ -84,8 +87,31 @@ public class SubscriptionPlan : IValidatableObject
 
     public bool IsActive { get; set; } = true;
 
+    public bool IsDeleted { get; set; } = false;
+
+    public DateTime? DeletedAt { get; set; }
+
+    public int? DeletedByUserId { get; set; }
+
+    // Stored as 0 for active/non-deleted plans and updated to Id upon soft-delete
+    // so the composite unique index permits re-creating a previously deleted plan config.
+    [JsonIgnore]
+    public int DeletedToken { get; set; } = 0;
+
+    [Column("Benefits")]
+    [JsonIgnore]
+    public string? BenefitsJson { get; set; }
+
+    [NotMapped]
+    [JsonPropertyName("benefits")]
+    public List<string> Benefits
+    {
+        get => ParseBenefits(BenefitsJson);
+        set => BenefitsJson = SerializeBenefits(value);
+    }
+
     // ============================================
-    // AUDIT DETAILS
+    // AUDIT & CONCURRENCY DETAILS
     // ============================================
 
     public DateTime CreatedAt { get; set; } =
@@ -93,12 +119,28 @@ public class SubscriptionPlan : IValidatableObject
 
     public DateTime? UpdatedAt { get; set; }
 
+    public int? UpdatedByUserId { get; set; }
+
+    [ConcurrencyCheck]
+    public int Version { get; set; } = 1;
+
     // ============================================
     // DERIVED PLAN PROPERTIES
     // ============================================
 
     // Runtime properties only.
     // No new database columns are required.
+
+    [NotMapped]
+    public string Status => IsDeleted ? "Deleted" : (IsActive ? "Active" : "Inactive");
+
+    [NotMapped]
+    public string BillingCycle => DurationMonths switch
+    {
+        1 => "Monthly",
+        12 => "Annual",
+        _ => $"{DurationMonths} Months"
+    };
 
     [NotMapped]
     public int TierLevel =>
@@ -130,6 +172,7 @@ public class SubscriptionPlan : IValidatableObject
     public bool IsAvailableForPurchase =>
         Id > 0 &&
         IsActive &&
+        !IsDeleted &&
         !string.IsNullOrWhiteSpace(Name) &&
         Name.Trim().Length <= 120 &&
         HasValidPlanType &&
@@ -205,7 +248,9 @@ public class SubscriptionPlan : IValidatableObject
         }
 
         var existingTier = GetTierLevel(
-            existingSubscription.SubscriptionPlan?.PlanType);
+            !string.IsNullOrWhiteSpace(existingSubscription.PurchasedPlanType)
+                ? existingSubscription.PurchasedPlanType
+                : existingSubscription.SubscriptionPlan?.PlanType);
 
         // Unknown or unloaded plan information
         // must be resolved by the calling service.
@@ -280,7 +325,9 @@ public class SubscriptionPlan : IValidatableObject
         }
 
         var currentTier = GetTierLevel(
-            currentSubscription.SubscriptionPlan?.PlanType);
+            !string.IsNullOrWhiteSpace(currentSubscription.PurchasedPlanType)
+                ? currentSubscription.PurchasedPlanType
+                : currentSubscription.SubscriptionPlan?.PlanType);
 
         if (currentTier <= 0)
         {
@@ -419,5 +466,91 @@ public class SubscriptionPlan : IValidatableObject
                 "Daily appointment limit must be between 1 and 1000000.",
                 new[] { nameof(DailyAppointmentLimit) });
         }
+    }
+
+    public static List<string> ParseBenefits(string? benefitsJson)
+    {
+        if (string.IsNullOrWhiteSpace(benefitsJson))
+        {
+            return new List<string>();
+        }
+
+        try
+        {
+            var items = JsonSerializer.Deserialize<List<string>>(benefitsJson);
+            if (items != null)
+            {
+                return NormalizeBenefits(items);
+            }
+        }
+        catch (JsonException)
+        {
+            // Fall back to line-delimited text if legacy rows contain plain text.
+        }
+
+        return NormalizeBenefits(
+            benefitsJson.Split(new[] { "\r\n", "\n", ";" }, StringSplitOptions.RemoveEmptyEntries));
+    }
+
+    public static string? SerializeBenefits(IEnumerable<string>? benefits)
+    {
+        var normalized = NormalizeBenefits(benefits);
+        return normalized.Count == 0
+            ? null
+            : JsonSerializer.Serialize(normalized);
+    }
+
+    public static List<string> NormalizeBenefits(IEnumerable<string>? benefits)
+    {
+        var result = new List<string>();
+        if (benefits == null)
+        {
+            return result;
+        }
+
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var raw in benefits)
+        {
+            var item = raw?.Trim();
+            if (string.IsNullOrWhiteSpace(item) || !seen.Add(item))
+            {
+                continue;
+            }
+
+            result.Add(item);
+        }
+
+        return result;
+    }
+
+    public static string? ValidateBenefits(IEnumerable<string>? benefits)
+    {
+        if (benefits == null)
+        {
+            return null;
+        }
+
+        var count = 0;
+        foreach (var raw in benefits)
+        {
+            var item = raw?.Trim();
+            if (string.IsNullOrWhiteSpace(item))
+            {
+                continue;
+            }
+
+            count++;
+            if (count > 25)
+            {
+                return "A subscription plan can include at most 25 benefits.";
+            }
+
+            if (item.Length > 200)
+            {
+                return "Each subscription benefit must not exceed 200 characters.";
+            }
+        }
+
+        return null;
     }
 }

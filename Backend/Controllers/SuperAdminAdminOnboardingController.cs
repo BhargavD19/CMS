@@ -35,7 +35,7 @@ public sealed class SuperAdminAdminOnboardingController : ControllerBase
             {
                 adminId = x.AdminUserId!.Value, purchaseId = x.Id, x.PurchaseType,
                 x.PaymentStatus, x.IsGatewayPaymentVerified, x.GatewayMode,
-                x.Amount, x.SubscriptionPlanId, planName = x.SubscriptionPlan.Name,
+                x.Amount, x.SubscriptionPlanId, planName = x.PurchasedPlanName ?? (x.SubscriptionPlan != null ? x.SubscriptionPlan.Name : null),
                 x.PurchasedDurationMonths, x.PurchasedIncludesCms,
                 x.PurchasedIncludesLab, x.PurchasedIncludesPharmacy,
                 x.PurchasedMaxBranches, x.CreatedAt, x.PaidAt, x.ActivatedAt
@@ -75,7 +75,7 @@ public sealed class SuperAdminAdminOnboardingController : ControllerBase
                 purchaseId = x.Id, x.PurchaseType, x.PaymentStatus,
                 x.IsGatewayPaymentVerified, x.GatewayMode, x.GatewayOrderId,
                 x.GatewayPaymentId, x.Amount, x.SubscriptionPlanId,
-                planName = x.SubscriptionPlan.Name, x.PurchasedDurationMonths,
+                planName = x.PurchasedPlanName ?? (x.SubscriptionPlan != null ? x.SubscriptionPlan.Name : null), x.PurchasedDurationMonths,
                 x.PurchasedIncludesCms, x.PurchasedIncludesLab,
                 x.PurchasedIncludesPharmacy, x.PurchasedMaxBranches,
                 x.CreatedAt, x.PaidAt, x.ActivatedAt

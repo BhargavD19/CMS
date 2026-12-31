@@ -27,6 +27,7 @@ public class SuperAdminReportsController : ControllerBase
                 Id = x.Id,
                 HospitalId = x.HospitalId,
                 SubscriptionPlanId = x.SubscriptionPlanId,
+                PurchasedPlanType = x.PurchasedPlanType,
                 StartDate = x.StartDate,
                 EndDate = x.EndDate,
                 Status = x.Status,
@@ -50,6 +51,7 @@ public class SuperAdminReportsController : ControllerBase
         public int Id { get; set; }
         public int HospitalId { get; set; }
         public int SubscriptionPlanId { get; set; }
+        public string? PurchasedPlanType { get; set; }
         public DateTime StartDate { get; set; }
         public DateTime EndDate { get; set; }
         public string Status { get; set; } = "";
@@ -188,7 +190,13 @@ public class SuperAdminReportsController : ControllerBase
         var plans = await _context.SubscriptionPlans.AsNoTracking()
             .Select(x => new { x.Id, x.PlanType }).ToListAsync();
         var byPlan = current.Join(plans, s => s.SubscriptionPlanId, p => p.Id,
-            (s, p) => new { s.HospitalId, p.PlanType })
+            (s, p) => new
+            {
+                s.HospitalId,
+                PlanType = !string.IsNullOrWhiteSpace(s.PurchasedPlanType)
+                    ? s.PurchasedPlanType
+                    : p.PlanType
+            })
             .GroupBy(x => x.PlanType)
             .ToDictionary(g => g.Key, g => g.Select(x => x.HospitalId).Distinct().Count());
         var categories = new[] { "Basic", "Super", "Premium" }

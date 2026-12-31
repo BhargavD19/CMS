@@ -29,6 +29,17 @@ public class ClinicSubscription : IValidatableObject
 
     public SubscriptionPlan? SubscriptionPlan { get; set; }
 
+    [MaxLength(120)]
+    public string? PurchasedPlanName { get; set; }
+
+    [MaxLength(30)]
+    public string? PurchasedPlanType { get; set; }
+
+    public int? PurchasedDurationMonths { get; set; }
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? PurchasedBenefitsJson { get; set; }
+
     // ============================================
     // SUBSCRIPTION VALIDITY
     // ============================================

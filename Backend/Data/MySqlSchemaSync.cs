@@ -1006,6 +1006,19 @@ public static class MySqlSchemaSync
         (@"BillingPaymentTransactions", @"PaidAt", @"datetime(6) NULL"),
         (@"CmsGatewaySettlements", @"UnsupportedTransactionCount", @"int NOT NULL DEFAULT 0"),
         (@"CmsGatewaySettlements", @"UpdatedAtUtc", @"datetime(6) NULL"),
+        (@"SubscriptionPlans", @"Benefits", @"longtext CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NULL"),
+        (@"SubscriptionPlans", @"IsDeleted", @"tinyint(1) NOT NULL DEFAULT FALSE"),
+        (@"SubscriptionPlans", @"DeletedAt", @"datetime(6) NULL"),
+        (@"SubscriptionPlans", @"DeletedByUserId", @"int NULL"),
+        (@"SubscriptionPlans", @"UpdatedByUserId", @"int NULL"),
+        (@"SubscriptionPlans", @"DeletedToken", @"int NOT NULL DEFAULT 0"),
+        (@"SubscriptionPlans", @"Version", @"int NOT NULL DEFAULT 1"),
+        (@"ClinicSubscriptions", @"PurchasedPlanName", @"varchar(120) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NULL"),
+        (@"ClinicSubscriptions", @"PurchasedPlanType", @"varchar(30) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NULL"),
+        (@"ClinicSubscriptions", @"PurchasedDurationMonths", @"int NULL"),
+        (@"ClinicSubscriptions", @"PurchasedBenefitsJson", @"longtext CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NULL"),
+        (@"SubscriptionPurchases", @"PurchasedPlanName", @"varchar(120) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NULL"),
+        (@"SubscriptionPurchases", @"PurchasedPlanType", @"varchar(30) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NULL"),
     };
 
     private static readonly (string Table, string IndexName, string Sql)[] Indexes = new[]
@@ -1127,6 +1140,12 @@ public static class MySqlSchemaSync
                 }
             }
 
+            appliedChanges += await EnsureSubscriptionPlansSoftDeleteIndexAsync(
+                connection,
+                existingTables,
+                existingColumns,
+                cancellationToken);
+
             appliedChanges += await EnsureSafeHospitalPaymentIndexesAndConstraintsAsync(
                 connection,
                 existingTables,
@@ -1183,6 +1202,61 @@ public static class MySqlSchemaSync
             result.Add((reader.GetString(0), reader.GetString(1)));
         }
         return result;
+    }
+
+    private static async Task<int> EnsureSubscriptionPlansSoftDeleteIndexAsync(
+        DbConnection connection,
+        HashSet<string> existingTables,
+        HashSet<(string Table, string Column)> existingColumns,
+        CancellationToken ct)
+    {
+        if (!existingTables.Contains("SubscriptionPlans") ||
+            !existingColumns.Contains(("SubscriptionPlans", "DeletedToken")))
+        {
+            return 0;
+        }
+
+        const string indexName = "IX_SubscriptionPlans_PlanType_IncludesCms_IncludesLab_IncludesPharmacy_DurationMonths";
+        var indexColumns = new List<string>();
+        using (var cmd = connection.CreateCommand())
+        {
+            cmd.CommandText = @"
+SELECT COLUMN_NAME
+FROM INFORMATION_SCHEMA.STATISTICS
+WHERE TABLE_SCHEMA = DATABASE()
+  AND TABLE_NAME = 'SubscriptionPlans'
+  AND INDEX_NAME = @indexName
+ORDER BY SEQ_IN_INDEX;";
+            var param = cmd.CreateParameter();
+            param.ParameterName = "@indexName";
+            param.Value = indexName;
+            cmd.Parameters.Add(param);
+
+            using var reader = await cmd.ExecuteReaderAsync(ct);
+            while (await reader.ReadAsync(ct))
+            {
+                indexColumns.Add(reader.GetString(0));
+            }
+        }
+
+        if (indexColumns.Contains("DeletedToken", StringComparer.OrdinalIgnoreCase))
+        {
+            return 0;
+        }
+
+        if (indexColumns.Count > 0)
+        {
+            await ExecuteNonQueryAsync(
+                connection,
+                $"DROP INDEX `{indexName}` ON `SubscriptionPlans`",
+                ct);
+        }
+
+        await ExecuteNonQueryAsync(
+            connection,
+            $"CREATE UNIQUE INDEX `{indexName}` ON `SubscriptionPlans` (`PlanType`, `IncludesCms`, `IncludesLab`, `IncludesPharmacy`, `DurationMonths`, `DeletedToken`)",
+            ct);
+        return 1;
     }
 
     private static async Task<int> EnsureNullableColumnsAsync(

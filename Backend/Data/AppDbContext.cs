@@ -373,23 +373,30 @@ public class AppDbContext
             // Super Admin-configured limits; purchase snapshots are stored separately.
             entity.Property(x => x.MaxBranches).HasDefaultValue(1).IsRequired();
             entity.Property(x => x.DailyAppointmentLimit).HasDefaultValue(20).IsRequired();
+            entity.Property(x => x.BenefitsJson).HasColumnName("Benefits");
+            entity.Property(x => x.IsDeleted).HasDefaultValue(false).IsRequired();
+            entity.Property(x => x.DeletedToken).HasDefaultValue(0).IsRequired();
+            entity.Property(x => x.Version).HasDefaultValue(1).IsRequired().IsConcurrencyToken();
             entity.HasIndex(x => new
             {
                 x.PlanType,
                 x.IncludesCms,
                 x.IncludesLab,
                 x.IncludesPharmacy,
-                x.DurationMonths
+                x.DurationMonths,
+                x.DeletedToken
             })
             .IsUnique()
-            // Match the index already created by AddSubscriptionPlanType migration.
-            // Different plan types may share identical modules and duration.
+            // Match the index already created by AddSubscriptionPlanType migration,
+            // scoped via DeletedToken so soft-deleted plans do not block new plan creation.
             .HasDatabaseName("IX_SubscriptionPlans_PlanType_IncludesCms_IncludesLab_IncludesPharmacy_DurationMonths");
         });
 
         modelBuilder.Entity<SubscriptionPurchase>(entity =>
         {
             entity.HasKey(x => x.Id);
+            entity.Property(x => x.PurchasedPlanName).HasMaxLength(120);
+            entity.Property(x => x.PurchasedPlanType).HasMaxLength(30);
             entity.Property(x => x.Amount).HasPrecision(18, 2);
             entity.Property(x => x.PurchasedMaxBranches).HasDefaultValue(1).IsRequired();
             entity.Property(x => x.PurchasedDailyAppointmentLimit).HasDefaultValue(20).IsRequired();
@@ -480,6 +487,10 @@ public class AppDbContext
             entity.HasIndex(x => new { x.Email, x.Status });
         });
         modelBuilder.Entity<ClinicSubscription>().Property(x => x.Amount).HasPrecision(18, 2);
+        modelBuilder.Entity<ClinicSubscription>()
+            .Property(x => x.PurchasedPlanName).HasMaxLength(120);
+        modelBuilder.Entity<ClinicSubscription>()
+            .Property(x => x.PurchasedPlanType).HasMaxLength(30);
         modelBuilder.Entity<ClinicSubscription>()
             .Property(x => x.PurchasedMaxBranches).HasDefaultValue(1).IsRequired();
         modelBuilder.Entity<ClinicSubscription>()

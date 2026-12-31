@@ -50,7 +50,7 @@ public sealed class SubscriptionPaymentTestingController : ControllerBase
                 x.Email,
                 x.MobileNumber,
                 x.SubscriptionPlanId,
-                planName = x.SubscriptionPlan.Name,
+                planName = x.PurchasedPlanName ?? (x.SubscriptionPlan != null ? x.SubscriptionPlan.Name : null),
                 durationMonths = x.PurchasedDurationMonths,
                 includesCms = x.PurchasedIncludesCms,
                 includesLab = x.PurchasedIncludesLab,

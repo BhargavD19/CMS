@@ -648,15 +648,29 @@ namespace AuthDemo.Migrations
                     b.Property<bool>("IncludesPharmacy")
                         .HasColumnType("tinyint(1)");
 
+                    b.Property<string>("PurchasedBenefitsJson")
+                        .HasColumnType("longtext");
+
                     b.Property<int>("PurchasedDailyAppointmentLimit")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("int")
                         .HasDefaultValue(20);
 
+                    b.Property<int?>("PurchasedDurationMonths")
+                        .HasColumnType("int");
+
                     b.Property<int>("PurchasedMaxBranches")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("int")
                         .HasDefaultValue(1);
+
+                    b.Property<string>("PurchasedPlanName")
+                        .HasMaxLength(120)
+                        .HasColumnType("varchar(120)");
+
+                    b.Property<string>("PurchasedPlanType")
+                        .HasMaxLength(30)
+                        .HasColumnType("varchar(30)");
 
                     b.Property<DateTime>("StartDate")
                         .HasColumnType("datetime(6)");
@@ -5996,6 +6010,10 @@ namespace AuthDemo.Migrations
 
                     MySqlPropertyBuilderExtensions.UseMySqlIdentityColumn(b.Property<int>("Id"));
 
+                    b.Property<string>("BenefitsJson")
+                        .HasColumnType("longtext")
+                        .HasColumnName("Benefits");
+
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("datetime(6)");
 
@@ -6003,6 +6021,17 @@ namespace AuthDemo.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("int")
                         .HasDefaultValue(20);
+
+                    b.Property<DateTime?>("DeletedAt")
+                        .HasColumnType("datetime(6)");
+
+                    b.Property<int?>("DeletedByUserId")
+                        .HasColumnType("int");
+
+                    b.Property<int>("DeletedToken")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int")
+                        .HasDefaultValue(0);
 
                     b.Property<int>("DurationMonths")
                         .HasColumnType("int");
@@ -6018,6 +6047,11 @@ namespace AuthDemo.Migrations
 
                     b.Property<bool>("IsActive")
                         .HasColumnType("tinyint(1)");
+
+                    b.Property<bool>("IsDeleted")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("tinyint(1)")
+                        .HasDefaultValue(false);
 
                     b.Property<int>("MaxBranches")
                         .ValueGeneratedOnAdd()
@@ -6043,9 +6077,18 @@ namespace AuthDemo.Migrations
                     b.Property<DateTime?>("UpdatedAt")
                         .HasColumnType("datetime(6)");
 
+                    b.Property<int?>("UpdatedByUserId")
+                        .HasColumnType("int");
+
+                    b.Property<int>("Version")
+                        .IsConcurrencyToken()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int")
+                        .HasDefaultValue(1);
+
                     b.HasKey("Id");
 
-                    b.HasIndex("PlanType", "IncludesCms", "IncludesLab", "IncludesPharmacy", "DurationMonths")
+                    b.HasIndex("PlanType", "IncludesCms", "IncludesLab", "IncludesPharmacy", "DurationMonths", "DeletedToken")
                         .IsUnique()
                         .HasDatabaseName("IX_SubscriptionPlans_PlanType_IncludesCms_IncludesLab_IncludesPharmacy_DurationMonths");
 
@@ -6196,6 +6239,14 @@ namespace AuthDemo.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("int")
                         .HasDefaultValue(1);
+
+                    b.Property<string>("PurchasedPlanName")
+                        .HasMaxLength(120)
+                        .HasColumnType("varchar(120)");
+
+                    b.Property<string>("PurchasedPlanType")
+                        .HasMaxLength(30)
+                        .HasColumnType("varchar(30)");
 
                     b.Property<int?>("RazorpayCredentialId")
                         .HasColumnType("int");

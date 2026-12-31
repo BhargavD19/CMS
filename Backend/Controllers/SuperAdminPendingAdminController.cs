@@ -119,7 +119,7 @@ public class SuperAdminPendingAdminController : ControllerBase
                 x.MobileNumber,
 
                 x.SubscriptionPlanId,
-                planName = x.SubscriptionPlan.Name,
+                planName = x.PurchasedPlanName ?? (x.SubscriptionPlan != null ? x.SubscriptionPlan.Name : null),
 
                 durationMonths = x.PurchasedDurationMonths,
 
@@ -186,7 +186,7 @@ public class SuperAdminPendingAdminController : ControllerBase
                 x.MobileNumber,
 
                 x.SubscriptionPlanId,
-                planName = x.SubscriptionPlan.Name,
+                planName = x.PurchasedPlanName ?? (x.SubscriptionPlan != null ? x.SubscriptionPlan.Name : null),
 
                 durationMonths = x.PurchasedDurationMonths,
 

@@ -717,6 +717,17 @@ export const normalizeSubscriptionPlan = (plan = {}) => {
       plan.benefits ?? plan.Benefits
     ),
 
+    version: optionalNumber(
+      plan.version ?? plan.Version
+    ),
+
+    updatedAt:
+      plan.updatedAt ?? plan.UpdatedAt ?? null,
+
+    isDeleted: asBoolean(
+      plan.isDeleted ?? plan.IsDeleted ?? false
+    ),
+
     raw: plan,
   };
 };
@@ -2029,26 +2040,46 @@ export const updateAdminSubscriptionPlan =
           cycle.months === durationMonths
       ) ||
       !Number.isFinite(price) ||
-      price < 0
+      price < 0.01 ||
+      price > 999999999
     ) {
       throw new Error(
-        "Enter a valid cycle and price."
+        "Enter a valid billing cycle and price (at least 0.01)."
       );
     }
 
+    if (Math.abs(price * 100 - Math.round(price * 100)) > 1e-6) {
+      throw new Error(
+        "Price may have at most 2 decimal places."
+      );
+    }
+
+    const normalizedPlanType = SUBSCRIPTION_PLAN_TYPES.find(
+      (type) => type.toLowerCase() === String(plan.planType || "").trim().toLowerCase()
+    );
+
+    if (!normalizedPlanType) {
+      throw new Error(
+        "Plan type must be Basic, Super, or Premium."
+      );
+    }
+
+    const config = planConfiguration(plan);
+    if (config.benefits.length > 25) {
+      throw new Error("A subscription plan can include at most 25 benefits.");
+    }
+    if (config.benefits.some((item) => item.length > 200)) {
+      throw new Error("Each subscription benefit must not exceed 200 characters.");
+    }
+
     const payload = {
-      ...planConfiguration(plan),
+      ...config,
 
       name: String(
         plan.name || ""
       ).trim(),
 
-      planType:
-        SUBSCRIPTION_PLAN_TYPES.includes(
-          plan.planType
-        )
-          ? plan.planType
-          : "Basic",
+      planType: normalizedPlanType,
 
       durationMonths,
 
@@ -2062,14 +2093,22 @@ export const updateAdminSubscriptionPlan =
         plan.includesPharmacy
       ),
 
-      price,
+      price: Number(price.toFixed(2)),
 
       isActive: plan.isActive !== false,
     };
 
-    if (!payload.name) {
+    if (plan.version != null && Number.isSafeInteger(Number(plan.version)) && Number(plan.version) > 0) {
+      payload.version = Number(plan.version);
+    }
+
+    if (plan.updatedAt) {
+      payload.updatedAt = plan.updatedAt;
+    }
+
+    if (!payload.name || payload.name.length > 120) {
       throw new Error(
-        "Enter a plan name."
+        "Enter a valid plan name (maximum 120 characters)."
       );
     }
 
@@ -2095,6 +2134,47 @@ export const updateAdminSubscriptionPlan =
           id,
         });
   };
+
+// Soft-delete an unused subscription plan or surface backend dependency restriction.
+
+export const deleteAdminSubscriptionPlan = async (
+  id,
+  options = {}
+) => {
+  if (
+    id == null ||
+    String(id).trim() === ""
+  ) {
+    throw new Error(
+      "A subscription plan ID is required."
+    );
+  }
+
+  let path =
+    API_ENDPOINTS.subscriptions.adminPlanById
+      .replace(
+        "{id}",
+        encodeURIComponent(id)
+      );
+
+  if (
+    options?.version != null &&
+    Number.isSafeInteger(Number(options.version)) &&
+    Number(options.version) > 0
+  ) {
+    path += `?version=${encodeURIComponent(options.version)}`;
+  }
+
+  const result = unwrap(
+    await requestJson(path, {
+      method: "DELETE",
+    })
+  );
+
+  return result && typeof result === "object"
+    ? result
+    : { deletedId: id, message: "Subscription plan deleted successfully." };
+};
   // Create subscription checkout.
 
 export const createSubscriptionCheckout = async ({

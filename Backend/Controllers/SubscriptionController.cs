@@ -124,9 +124,9 @@ public class SubscriptionController : ControllerBase
     [HttpGet("public/plans")]
     public async Task<IActionResult> GetPublicPlans()
     {
-        var plans = await _context.SubscriptionPlans
+        var rawPlans = await _context.SubscriptionPlans
             .AsNoTracking()
-            .Where(x => x.IsActive && x.IncludesCms && x.Price > 0 &&
+            .Where(x => x.IsActive && !x.IsDeleted && x.IncludesCms && x.Price > 0 &&
                         (x.DurationMonths == 1 || x.DurationMonths == 3 ||
                          x.DurationMonths == 6 || x.DurationMonths == 12))
             .OrderBy(x => x.Price)
@@ -142,9 +142,25 @@ public class SubscriptionController : ControllerBase
                 includesLab = x.IncludesLab,
                 includesPharmacy = x.IncludesPharmacy,
                 maxBranches = x.MaxBranches,
-                dailyAppointmentLimit = x.DailyAppointmentLimit
+                dailyAppointmentLimit = x.DailyAppointmentLimit,
+                benefitsJson = x.BenefitsJson
             })
             .ToListAsync();
+
+        var plans = rawPlans.Select(x => new
+        {
+            x.id,
+            x.name,
+            x.planType,
+            x.price,
+            x.durationMonths,
+            x.includesCms,
+            x.includesLab,
+            x.includesPharmacy,
+            x.maxBranches,
+            x.dailyAppointmentLimit,
+            benefits = SubscriptionPlan.ParseBenefits(x.benefitsJson)
+        });
 
         return Ok(plans);
     }
@@ -156,16 +172,37 @@ public class SubscriptionController : ControllerBase
     [Authorize(Roles = "SuperAdmin")]
     [HttpGet("plans")]
     [HttpGet("admin/plans")]
+    [HttpGet("~/api/subscription-plans")]
     public async Task<IActionResult> Plans()
     {
         var plans = await _context.SubscriptionPlans
             .AsNoTracking()
+            .Where(x => !x.IsDeleted)
             .OrderBy(x => x.PlanType)
             .ThenBy(x => x.DurationMonths)
             .ThenBy(x => x.Price)
             .ToListAsync();
 
         return Ok(plans);
+    }
+
+    [Authorize(Roles = "SuperAdmin")]
+    [HttpGet("plans/{id:int}")]
+    [HttpGet("admin/plans/{id:int}")]
+    [HttpGet("~/api/subscription-plans/{id:int}")]
+    public async Task<IActionResult> GetPlanById(int id)
+    {
+        var plan = await _context.SubscriptionPlans
+            .AsNoTracking()
+            .FirstOrDefaultAsync(x => x.Id == id && !x.IsDeleted);
+
+        if (plan == null)
+        {
+            return NotFound(new { message = "Subscription plan not found." });
+        }
+
+        SetPlanEtag(plan);
+        return Ok(plan);
     }
 
     // ============================================================
@@ -175,44 +212,64 @@ public class SubscriptionController : ControllerBase
     [Authorize(Roles = "SuperAdmin")]
     [HttpPost("plans")]
     [HttpPost("admin/plans")]
+    [HttpPost("~/api/subscription-plans")]
     public async Task<IActionResult> CreatePlan(
         PlanUpsertDto dto)
     {
-        var validation = ValidatePlan(dto);
+        var validation = ValidatePlan(dto, out var effectiveDuration, out var effectiveIsActive);
         if (validation != null) return BadRequest(new { message = validation });
 
-        // Database unique index must cover PlanType + all module flags + duration.
+        // Database unique index must cover PlanType + all module flags + duration + DeletedToken.
         // Serializable isolation adds protection against concurrent requests.
         await using var transaction = await _context.Database.BeginTransactionAsync(
             IsolationLevel.Serializable);
 
         var planType = NormalizePlanType(dto.PlanType)!;
         if (await _context.SubscriptionPlans.AnyAsync(x =>
+            !x.IsDeleted &&
             x.PlanType == planType &&
             x.IncludesCms == dto.IncludesCms &&
             x.IncludesLab == dto.IncludesLab &&
             x.IncludesPharmacy == dto.IncludesPharmacy &&
-            x.DurationMonths == dto.DurationMonths))
-            return Conflict(new { message = "This plan type, module combination and duration already exists. Update its price instead." });
+            x.DurationMonths == effectiveDuration))
+        {
+            return Conflict(new { message = "This plan type, module combination and duration already exists. Update the existing plan instead." });
+        }
+
+        var now = DateTime.UtcNow;
+        var actorUserId = GetActorUserId();
 
         var plan = new SubscriptionPlan
         {
             Name = dto.Name.Trim(),
             PlanType = planType,
-            DurationMonths = dto.DurationMonths,
+            DurationMonths = effectiveDuration,
             IncludesCms = true,
             IncludesLab = dto.IncludesLab,
             IncludesPharmacy = dto.IncludesPharmacy,
-            Price = dto.Price,
+            Price = decimal.Round(dto.Price, 2, MidpointRounding.AwayFromZero),
             MaxBranches = dto.MaxBranches,
             DailyAppointmentLimit = dto.DailyAppointmentLimit,
-            IsActive = dto.IsActive
+            Benefits = SubscriptionPlan.NormalizeBenefits(dto.Benefits),
+            IsActive = effectiveIsActive,
+            IsDeleted = false,
+            DeletedToken = 0,
+            Version = 1,
+            CreatedAt = now,
+            UpdatedAt = now,
+            UpdatedByUserId = actorUserId
         };
 
         _context.SubscriptionPlans.Add(plan);
 
         try
         {
+            await _context.SaveChangesAsync();
+            AddPlanAuditLog(
+                "Subscription Plan Created",
+                $"Created plan #{plan.Id} ({plan.Name}, {plan.PlanType}, {plan.DurationMonths}m, INR {plan.Price:0.00}, Lab={plan.IncludesLab}, Pharmacy={plan.IncludesPharmacy}, MaxBranches={plan.MaxBranches}, Active={plan.IsActive}).",
+                now,
+                actorUserId);
             await _context.SaveChangesAsync();
             await transaction.CommitAsync();
         }
@@ -221,10 +278,11 @@ public class SubscriptionController : ControllerBase
             await transaction.RollbackAsync();
             return Conflict(new
             {
-                message = "This plan type, module combination and duration already exists. Update its price instead."
+                message = "This plan type, module combination and duration already exists. Update the existing plan instead."
             });
         }
 
+        SetPlanEtag(plan);
         return Ok(plan);
     }
 
@@ -235,13 +293,22 @@ public class SubscriptionController : ControllerBase
     [Authorize(Roles = "SuperAdmin")]
     [HttpPut("plans/{id:int}")]
     [HttpPut("admin/plans/{id:int}")]
+    [HttpPut("~/api/subscription-plans/{id:int}")]
     public async Task<IActionResult> UpdatePlan(
         int id,
         PlanUpsertDto dto)
     {
-        var plan = await _context.SubscriptionPlans
-            .FindAsync(id);
+        var validation = ValidatePlan(dto, out var effectiveDuration, out var effectiveIsActive);
+        if (validation != null) return BadRequest(new { message = validation });
 
+        var requestedPlanType = NormalizePlanType(dto.PlanType)!;
+        var expectedVersion = ParseExpectedVersion(dto.Version);
+        var expectedUpdatedAt = dto.UpdatedAt;
+
+        await using var transaction = await _context.Database.BeginTransactionAsync(
+            IsolationLevel.Serializable);
+
+        var plan = await LoadPlanForUpdateAsync(id);
         if (plan == null)
         {
             return NotFound(new
@@ -250,55 +317,293 @@ public class SubscriptionController : ControllerBase
             });
         }
 
-        var validation = ValidatePlan(dto);
-        if (validation != null) return BadRequest(new { message = validation });
+        if (plan.IsDeleted)
+        {
+            if (expectedVersion.HasValue || expectedUpdatedAt.HasValue)
+            {
+                return Conflict(new
+                {
+                    message = "This subscription plan was deleted by another administrator. Refresh the list and try again."
+                });
+            }
 
-        // Purchased plans must not be repurposed into a different module combination.
-        // Keep their original duration and entitlements for historical references.
-        if (!string.Equals(plan.PlanType, NormalizePlanType(dto.PlanType), StringComparison.OrdinalIgnoreCase) ||
-            !plan.IncludesCms ||
-            plan.DurationMonths != dto.DurationMonths ||
-            plan.IncludesLab != dto.IncludesLab ||
-            plan.IncludesPharmacy != dto.IncludesPharmacy)
-            return Conflict(new { message = "Plan type, module combination and duration cannot be changed. Edit price/status or create another plan." });
+            return NotFound(new
+            {
+                message = "Subscription plan not found."
+            });
+        }
+
+        if (HasConcurrencyConflict(plan, expectedVersion, expectedUpdatedAt))
+        {
+            return Conflict(new
+            {
+                message = "This subscription plan was modified by another administrator. Refresh the list and try again."
+            });
+        }
+
+        var duplicateExists = await _context.SubscriptionPlans.AnyAsync(x =>
+            x.Id != id &&
+            !x.IsDeleted &&
+            x.PlanType == requestedPlanType &&
+            x.IncludesCms == dto.IncludesCms &&
+            x.IncludesLab == dto.IncludesLab &&
+            x.IncludesPharmacy == dto.IncludesPharmacy &&
+            x.DurationMonths == effectiveDuration);
+
+        if (duplicateExists)
+        {
+            return Conflict(new
+            {
+                message = "Another subscription plan with this plan type, billing cycle, and module access combination already exists."
+            });
+        }
+
+        var now = DateTime.UtcNow;
+        var actorUserId = GetActorUserId();
 
         plan.Name = dto.Name.Trim();
-        plan.Price = dto.Price;
+        plan.PlanType = requestedPlanType;
+        plan.DurationMonths = effectiveDuration;
+        plan.IncludesCms = true;
+        plan.IncludesLab = dto.IncludesLab;
+        plan.IncludesPharmacy = dto.IncludesPharmacy;
+        plan.Price = decimal.Round(dto.Price, 2, MidpointRounding.AwayFromZero);
         plan.MaxBranches = dto.MaxBranches;
         plan.DailyAppointmentLimit = dto.DailyAppointmentLimit;
-        plan.IsActive = dto.IsActive;
-        plan.UpdatedAt = DateTime.UtcNow;
+        if (dto.Benefits != null)
+        {
+            plan.Benefits = SubscriptionPlan.NormalizeBenefits(dto.Benefits);
+        }
+        plan.IsActive = effectiveIsActive;
+        plan.UpdatedAt = now;
+        plan.UpdatedByUserId = actorUserId;
+        plan.Version += 1;
+
+        AddPlanAuditLog(
+            "Subscription Plan Updated",
+            $"Updated plan #{plan.Id} ({plan.Name}, {plan.PlanType}, {plan.DurationMonths}m, INR {plan.Price:0.00}, Lab={plan.IncludesLab}, Pharmacy={plan.IncludesPharmacy}, MaxBranches={plan.MaxBranches}, Active={plan.IsActive}, v{plan.Version}).",
+            now,
+            actorUserId);
 
         try
         {
             await _context.SaveChangesAsync();
+            await transaction.CommitAsync();
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            await transaction.RollbackAsync();
+            return Conflict(new
+            {
+                message = "This subscription plan was modified concurrently. Refresh the list and try again."
+            });
         }
         catch (DbUpdateException ex) when (IsPlanDuplicateKeyViolation(ex))
         {
+            await transaction.RollbackAsync();
             return Conflict(new
             {
-                message = "This plan type, module combination and duration already exists. Update its price instead."
+                message = "Another subscription plan with this plan type, billing cycle, and module access combination already exists."
             });
         }
 
+        SetPlanEtag(plan);
         return Ok(plan);
+    }
+
+    // ============================================================
+    // SUPER ADMIN - DELETE SUBSCRIPTION PLAN (SAFE SOFT DELETE)
+    // ============================================================
+
+    [Authorize(Roles = "SuperAdmin")]
+    [HttpDelete("plans/{id:int}")]
+    [HttpDelete("admin/plans/{id:int}")]
+    [HttpDelete("~/api/subscription-plans/{id:int}")]
+    public async Task<IActionResult> DeletePlan(
+        int id,
+        [FromQuery] int? version = null)
+    {
+        var expectedVersion = ParseExpectedVersion(version);
+
+        await using var transaction = await _context.Database.BeginTransactionAsync(
+            IsolationLevel.Serializable);
+
+        var plan = await LoadPlanForUpdateAsync(id);
+        if (plan == null)
+        {
+            return NotFound(new { message = "Subscription plan not found." });
+        }
+
+        if (plan.IsDeleted)
+        {
+            if (expectedVersion.HasValue)
+            {
+                return Conflict(new
+                {
+                    message = "This subscription plan was already deleted by another administrator."
+                });
+            }
+
+            return NotFound(new { message = "Subscription plan not found or has already been deleted." });
+        }
+
+        if (HasConcurrencyConflict(plan, expectedVersion, null))
+        {
+            return Conflict(new
+            {
+                message = "This subscription plan was modified concurrently. Refresh the list and try again."
+            });
+        }
+
+        var now = DateTime.UtcNow;
+
+        var subscriptions = await _context.ClinicSubscriptions
+            .AsNoTracking()
+            .Where(x => x.SubscriptionPlanId == id)
+            .Select(x => new { x.HospitalId, x.Status, x.EndDate, x.SupersededAt })
+            .ToListAsync();
+
+        var activeSubscriptions = subscriptions.Count(x =>
+            !x.SupersededAt.HasValue &&
+            x.EndDate > now &&
+            !string.Equals(x.Status, "Cancelled", StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(x.Status, "Expired", StringComparison.OrdinalIgnoreCase));
+        var historicalSubscriptions = subscriptions.Count - activeSubscriptions;
+
+        var purchases = await _context.SubscriptionPurchases
+            .AsNoTracking()
+            .Where(x => x.SubscriptionPlanId == id)
+            .Select(x => new { x.HospitalId, x.PaymentStatus, x.IsGatewayPaymentVerified, x.ActivatedAt })
+            .ToListAsync();
+
+        var pendingPaymentOrders = purchases.Count(x =>
+            !x.IsGatewayPaymentVerified &&
+            !x.ActivatedAt.HasValue &&
+            !string.Equals(x.PaymentStatus, "Paid", StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(x.PaymentStatus, "Failed", StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(x.PaymentStatus, "Cancelled", StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(x.PaymentStatus, "Expired", StringComparison.OrdinalIgnoreCase));
+        var paymentTransactions = purchases.Count - pendingPaymentOrders;
+
+        var subscriptionRequests = await _context.SubscriptionRequests
+            .AsNoTracking()
+            .CountAsync(x => x.SubscriptionPlanId == id);
+
+        if (subscriptions.Count > 0 || purchases.Count > 0 || subscriptionRequests > 0)
+        {
+            var hospitals = subscriptions
+                .Select(x => x.HospitalId)
+                .Concat(purchases.Where(x => x.HospitalId.HasValue).Select(x => x.HospitalId!.Value))
+                .Distinct()
+                .Count();
+
+            var blockers = new List<string>();
+            if (activeSubscriptions > 0) blockers.Add($"{activeSubscriptions} active subscription(s)");
+            if (historicalSubscriptions > 0) blockers.Add($"{historicalSubscriptions} historical subscription(s)");
+            if (pendingPaymentOrders > 0) blockers.Add($"{pendingPaymentOrders} pending payment order(s)");
+            if (paymentTransactions > 0) blockers.Add($"{paymentTransactions} payment/invoice record(s)");
+            if (subscriptionRequests > 0) blockers.Add($"{subscriptionRequests} subscription request(s)");
+
+            return Conflict(new
+            {
+                code = "PLAN_IN_USE",
+                message = $"Cannot delete subscription plan '{plan.Name}' because it is referenced by {string.Join(", ", blockers)}. Set the plan status to Inactive to archive it from new purchases while preserving existing subscriptions and payment history.",
+                dependencies = new
+                {
+                    hospitals,
+                    activeSubscriptions,
+                    historicalSubscriptions,
+                    totalSubscriptions = subscriptions.Count,
+                    pendingPaymentOrders,
+                    paymentTransactions,
+                    totalPurchases = purchases.Count,
+                    subscriptionRequests
+                }
+            });
+        }
+
+        var actorUserId = GetActorUserId();
+
+        plan.IsDeleted = true;
+        plan.IsActive = false;
+        plan.DeletedAt = now;
+        plan.DeletedByUserId = actorUserId;
+        plan.DeletedToken = plan.Id;
+        plan.UpdatedAt = now;
+        plan.UpdatedByUserId = actorUserId;
+        plan.Version += 1;
+
+        AddPlanAuditLog(
+            "Subscription Plan Deleted",
+            $"Soft-deleted unused plan #{plan.Id} ({plan.Name}, {plan.PlanType}, {plan.DurationMonths}m, INR {plan.Price:0.00}).",
+            now,
+            actorUserId);
+
+        try
+        {
+            await _context.SaveChangesAsync();
+            await transaction.CommitAsync();
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            await transaction.RollbackAsync();
+            return Conflict(new
+            {
+                message = "This subscription plan was modified concurrently. Refresh the list and try again."
+            });
+        }
+
+        return Ok(new
+        {
+            message = "Subscription plan deleted successfully.",
+            deletedId = plan.Id,
+            id = plan.Id
+        });
     }
 
     // SUPER ADMIN - UPDATE ONLY PRICE / ACTIVE STATUS
     [Authorize(Roles = "SuperAdmin")]
     [HttpPut("admin/plans/{id:int}/price")]
+    [HttpPatch("admin/plans/{id:int}/price")]
     public async Task<IActionResult> UpdatePlanPrice(int id, [FromBody] PlanPriceDto dto)
     {
-        var plan = await _context.SubscriptionPlans.FindAsync(id);
-        if (plan == null) return NotFound(new { message = "Plan not found." });
-        if (dto == null || dto.Price < 0.01m || dto.Price > 999999999m)
-            return BadRequest(new { message = "Price must be between 0.01 and 999999999." });
+        if (dto == null || dto.Price < 0.01m || dto.Price > 999999999m || decimal.Round(dto.Price, 2) != dto.Price)
+            return BadRequest(new { message = "Price must be between 0.01 and 999999999 with at most 2 decimal places." });
+
+        await using var transaction = await _context.Database.BeginTransactionAsync(IsolationLevel.Serializable);
+
+        var plan = await LoadPlanForUpdateAsync(id);
+        if (plan == null || plan.IsDeleted) return NotFound(new { message = "Subscription plan not found." });
         if (!plan.IncludesCms || !IsValidDuration(plan.DurationMonths))
             return Conflict(new { message = "This legacy plan is not a valid CMS subscription offering." });
-        plan.Price = dto.Price;
+
+        var now = DateTime.UtcNow;
+        var actorUserId = GetActorUserId();
+
+        plan.Price = decimal.Round(dto.Price, 2, MidpointRounding.AwayFromZero);
         if (dto.IsActive.HasValue) plan.IsActive = dto.IsActive.Value;
-        plan.UpdatedAt = DateTime.UtcNow;
-        await _context.SaveChangesAsync();
+        plan.UpdatedAt = now;
+        plan.UpdatedByUserId = actorUserId;
+        plan.Version += 1;
+
+        AddPlanAuditLog(
+            "Subscription Plan Price Updated",
+            $"Updated price/status for plan #{plan.Id} ({plan.Name}) to INR {plan.Price:0.00}, Active={plan.IsActive}.",
+            now,
+            actorUserId);
+
+        try
+        {
+            await _context.SaveChangesAsync();
+            await transaction.CommitAsync();
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            await transaction.RollbackAsync();
+            return Conflict(new { message = "This subscription plan was modified concurrently. Refresh the list and try again." });
+        }
+
+        SetPlanEtag(plan);
         return Ok(plan);
     }
 
@@ -313,30 +618,281 @@ public class SubscriptionController : ControllerBase
         public string PlanType { get; set; } = "Basic";
         public string Name { get; set; } = string.Empty;
         public int DurationMonths { get; set; }
+        public string? BillingCycle { get; set; }
         public bool IncludesCms { get; set; } = true;
         public bool IncludesLab { get; set; }
         public bool IncludesPharmacy { get; set; }
         public decimal Price { get; set; }
         public int MaxBranches { get; set; } = 1;
         public int DailyAppointmentLimit { get; set; } = 20;
-        public bool IsActive { get; set; } = true;
+        [System.Text.Json.Serialization.JsonConverter(typeof(FlexibleBenefitsJsonConverter))]
+        public List<string>? Benefits { get; set; }
+        public bool? IsActive { get; set; }
+        public string? Status { get; set; }
+        public int? Version { get; set; }
+        public DateTime? UpdatedAt { get; set; }
     }
 
-    private static string? ValidatePlan(PlanUpsertDto? dto)
+    public sealed class FlexibleBenefitsJsonConverter : System.Text.Json.Serialization.JsonConverter<List<string>?>
     {
+        public override List<string>? Read(
+            ref System.Text.Json.Utf8JsonReader reader,
+            Type typeToConvert,
+            System.Text.Json.JsonSerializerOptions options)
+        {
+            if (reader.TokenType == System.Text.Json.JsonTokenType.Null)
+            {
+                return null;
+            }
+
+            if (reader.TokenType == System.Text.Json.JsonTokenType.String)
+            {
+                var raw = reader.GetString() ?? string.Empty;
+                return raw
+                    .Split(new[] { "\r\n", "\n", ";" }, StringSplitOptions.None)
+                    .Select(x => x.Trim())
+                    .Where(x => !string.IsNullOrWhiteSpace(x))
+                    .ToList();
+            }
+
+            if (reader.TokenType == System.Text.Json.JsonTokenType.StartArray)
+            {
+                var list = new List<string>();
+                while (reader.Read())
+                {
+                    if (reader.TokenType == System.Text.Json.JsonTokenType.EndArray)
+                    {
+                        return list;
+                    }
+
+                    if (reader.TokenType == System.Text.Json.JsonTokenType.String)
+                    {
+                        var val = reader.GetString();
+                        if (!string.IsNullOrWhiteSpace(val))
+                        {
+                            list.Add(val.Trim());
+                        }
+                    }
+                    else if (reader.TokenType != System.Text.Json.JsonTokenType.Null)
+                    {
+                        throw new System.Text.Json.JsonException("Each subscription benefit must be a string.");
+                    }
+                }
+            }
+
+            throw new System.Text.Json.JsonException("Benefits must be an array of strings or delimited text.");
+        }
+
+        public override void Write(
+            System.Text.Json.Utf8JsonWriter writer,
+            List<string>? value,
+            System.Text.Json.JsonSerializerOptions options)
+        {
+            if (value == null)
+            {
+                writer.WriteNullValue();
+                return;
+            }
+
+            System.Text.Json.JsonSerializer.Serialize(writer, value, options);
+        }
+    }
+
+    private async Task<SubscriptionPlan?> LoadPlanForUpdateAsync(int id)
+    {
+        if (_context.Database.IsRelational())
+        {
+            return await _context.SubscriptionPlans
+                .FromSqlInterpolated($"SELECT * FROM SubscriptionPlans WHERE Id = {id} FOR UPDATE")
+                .AsTracking()
+                .SingleOrDefaultAsync();
+        }
+
+        return await _context.SubscriptionPlans.FirstOrDefaultAsync(x => x.Id == id);
+    }
+
+    private int? ParseExpectedVersion(int? dtoVersion)
+    {
+        if (dtoVersion.HasValue && dtoVersion.Value > 0)
+        {
+            return dtoVersion.Value;
+        }
+
+        if (Request?.Headers != null && Request.Headers.TryGetValue("If-Match", out var rawHeader))
+        {
+            var token = rawHeader.FirstOrDefault()?.Trim().Trim('"').TrimStart('W', '/').Trim('"');
+            if (!string.IsNullOrWhiteSpace(token))
+            {
+                if (token.StartsWith("v", StringComparison.OrdinalIgnoreCase))
+                {
+                    token = token.Substring(1);
+                }
+
+                if (int.TryParse(token, out var parsed) && parsed > 0)
+                {
+                    return parsed;
+                }
+            }
+        }
+
+        return null;
+    }
+
+    private static bool HasConcurrencyConflict(
+        SubscriptionPlan plan,
+        int? expectedVersion,
+        DateTime? expectedUpdatedAt)
+    {
+        if (expectedVersion.HasValue && plan.Version != expectedVersion.Value)
+        {
+            return true;
+        }
+
+        if (expectedUpdatedAt.HasValue)
+        {
+            var expectedUtc = expectedUpdatedAt.Value.Kind == DateTimeKind.Utc
+                ? expectedUpdatedAt.Value
+                : expectedUpdatedAt.Value.ToUniversalTime();
+            if (!plan.UpdatedAt.HasValue)
+            {
+                return true;
+            }
+
+            var actualUtc = plan.UpdatedAt.Value.Kind == DateTimeKind.Utc
+                ? plan.UpdatedAt.Value
+                : plan.UpdatedAt.Value.ToUniversalTime();
+
+            if (Math.Abs((actualUtc - expectedUtc).TotalMilliseconds) > 50)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private void SetPlanEtag(SubscriptionPlan plan)
+    {
+        if (Response?.Headers != null)
+        {
+            Response.Headers.ETag = $"\"v{plan.Version}\"";
+        }
+    }
+
+    private int? GetActorUserId()
+    {
+        var raw = User?.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value
+            ?? User?.FindFirst("UserId")?.Value;
+        return int.TryParse(raw, out var parsed) && parsed > 0 ? parsed : null;
+    }
+
+    private void AddPlanAuditLog(
+        string action,
+        string details,
+        DateTime utcNow,
+        int? actorUserId)
+    {
+        var userName = User?.Identity?.Name
+            ?? User?.FindFirst(System.Security.Claims.ClaimTypes.Email)?.Value
+            ?? User?.FindFirst("email")?.Value
+            ?? "SuperAdmin";
+
+        _context.AuditLogs.Add(new AuditLog
+        {
+            UserId = actorUserId ?? 0,
+            UserName = userName,
+            Role = "SuperAdmin",
+            Action = action,
+            SystemAction = details.Length > 500 ? details[..500] : details,
+            IpAddress = HttpContext?.Connection?.RemoteIpAddress?.ToString(),
+            Browser = Request?.Headers.UserAgent.FirstOrDefault(),
+            IsLoginActivity = false,
+            Timestamp = utcNow,
+            LoginTime = utcNow
+        });
+    }
+
+    private static int? ParseBillingCycleMonths(string? billingCycle)
+    {
+        if (string.IsNullOrWhiteSpace(billingCycle))
+        {
+            return null;
+        }
+
+        var normalized = billingCycle.Trim().ToUpperInvariant();
+        return normalized switch
+        {
+            "1" or "MONTHLY" or "1 MONTH" => 1,
+            "3" or "QUARTERLY" or "3 MONTHS" => 3,
+            "6" or "HALF-YEARLY" or "HALFYEARLY" or "SEMI-ANNUAL" or "6 MONTHS" => 6,
+            "12" or "ANNUAL" or "ANNUALLY" or "YEARLY" or "12 MONTHS" => 12,
+            _ => -1
+        };
+    }
+
+    private static string? ValidatePlan(
+        PlanUpsertDto? dto,
+        out int effectiveDuration,
+        out bool effectiveIsActive)
+    {
+        effectiveDuration = 0;
+        effectiveIsActive = true;
+
         if (dto == null) return "Plan details are required.";
         if (NormalizePlanType(dto.PlanType) == null)
             return "Plan type must be Basic, Super, or Premium.";
         if (string.IsNullOrWhiteSpace(dto.Name) || dto.Name.Trim().Length > 120)
             return "Plan name is required (maximum 120 characters).";
-        if (dto.DurationMonths != 1 && dto.DurationMonths != 3 &&
-            dto.DurationMonths != 6 && dto.DurationMonths != 12)
+
+        effectiveDuration = dto.DurationMonths;
+        var parsedCycle = ParseBillingCycleMonths(dto.BillingCycle);
+        if (parsedCycle.HasValue)
+        {
+            if (parsedCycle.Value <= 0)
+                return "Billing cycle must be Monthly (1), 3 Months (3), 6 Months (6), or Annual (12).";
+            if (effectiveDuration == 0)
+                effectiveDuration = parsedCycle.Value;
+            else if (effectiveDuration != parsedCycle.Value)
+                return "DurationMonths and BillingCycle must refer to the same duration.";
+        }
+
+        if (effectiveDuration != 1 && effectiveDuration != 3 &&
+            effectiveDuration != 6 && effectiveDuration != 12)
             return "Duration must be 1, 3, 6, or 12 months.";
+
         if (!dto.IncludesCms) return "CMS is mandatory for every plan.";
         if (dto.MaxBranches < 1 || dto.MaxBranches > 10000) return "MaxBranches must be between 1 and 10000.";
         if (dto.DailyAppointmentLimit < 1 || dto.DailyAppointmentLimit > 1000000) return "DailyAppointmentLimit must be between 1 and 1000000.";
-        if (dto.Price < 0.01m || dto.Price > 999999999m)
-            return "Price must be between 0.01 and 999999999.";
+        if (dto.Price < 0.01m || dto.Price > 999999999m || decimal.Round(dto.Price, 2) != dto.Price)
+            return "Price must be between 0.01 and 999999999 with a maximum of two decimal places.";
+
+        if (!string.IsNullOrWhiteSpace(dto.Status))
+        {
+            if (string.Equals(dto.Status.Trim(), "Active", StringComparison.OrdinalIgnoreCase))
+            {
+                if (dto.IsActive.HasValue && !dto.IsActive.Value)
+                    return "Status and IsActive must match.";
+                effectiveIsActive = true;
+            }
+            else if (string.Equals(dto.Status.Trim(), "Inactive", StringComparison.OrdinalIgnoreCase))
+            {
+                if (dto.IsActive.HasValue && dto.IsActive.Value)
+                    return "Status and IsActive must match.";
+                effectiveIsActive = false;
+            }
+            else
+            {
+                return "Status must be Active or Inactive.";
+            }
+        }
+        else
+        {
+            effectiveIsActive = dto.IsActive ?? true;
+        }
+
+        var benefitsError = SubscriptionPlan.ValidateBenefits(dto.Benefits);
+        if (benefitsError != null)
+            return benefitsError;
         return null;
     }
 
@@ -345,12 +901,16 @@ public class SubscriptionController : ControllerBase
     // other database failures must not be misreported as duplicate plans.
     private static bool IsPlanDuplicateKeyViolation(DbUpdateException exception)
     {
-        var mysqlException = exception.GetBaseException() as MySqlConnector.MySqlException;
-        if (mysqlException == null || mysqlException.Number != 1062)
-            return false;
+        var baseException = exception.GetBaseException();
+        if (baseException is MySqlConnector.MySqlException mysqlException && mysqlException.Number == 1062)
+        {
+            return mysqlException.Message.Contains(
+                "IX_SubscriptionPlans_PlanType_IncludesCms_IncludesLab_IncludesPh",
+                StringComparison.OrdinalIgnoreCase);
+        }
 
-        return mysqlException.Message.Contains(
-            "IX_SubscriptionPlans_PlanType_IncludesCms_IncludesLab_IncludesPh",
+        return baseException.Message.Contains(
+            "UNIQUE constraint failed: SubscriptionPlans.",
             StringComparison.OrdinalIgnoreCase);
     }
 
@@ -393,11 +953,11 @@ public class SubscriptionController : ControllerBase
 
                     x.SubscriptionPlanId,
 
-                    planName =
-                        x.SubscriptionPlan != null
+                    planName = x.PurchasedPlanName ??
+                        (x.SubscriptionPlan != null
                             ? x.SubscriptionPlan.Name
-                            : null,
-                    planType = x.SubscriptionPlan != null ? x.SubscriptionPlan.PlanType : null,
+                            : null),
+                    planType = x.PurchasedPlanType ?? (x.SubscriptionPlan != null ? x.SubscriptionPlan.PlanType : null),
 
                     x.StartDate,
 
@@ -478,9 +1038,9 @@ public class SubscriptionController : ControllerBase
             maxBranches = x.PurchasedMaxBranches,
             dailyAppointmentLimit = x.PurchasedDailyAppointmentLimit,
             planId = x.SubscriptionPlanId,
-            planName = x.SubscriptionPlan != null ? x.SubscriptionPlan.Name : null,
-            planType = x.SubscriptionPlan != null ? x.SubscriptionPlan.PlanType : null,
-            durationMonths = x.SubscriptionPlan != null ? x.SubscriptionPlan.DurationMonths : (int?)null
+            planName = x.PurchasedPlanName ?? (x.SubscriptionPlan != null ? x.SubscriptionPlan.Name : null),
+            planType = x.PurchasedPlanType ?? (x.SubscriptionPlan != null ? x.SubscriptionPlan.PlanType : null),
+            durationMonths = x.PurchasedDurationMonths ?? (x.SubscriptionPlan != null ? x.SubscriptionPlan.DurationMonths : (int?)null)
         });
         var current = await details.Where(x => x.Status == "Active" &&
                 x.StartDate <= now && x.EndDate > now && x.SupersededAt == null)
@@ -503,7 +1063,7 @@ public class SubscriptionController : ControllerBase
                 purchaseId = x.Id,
                 x.PurchaseType,
                 planId = x.SubscriptionPlanId,
-                planName = x.SubscriptionPlan != null ? x.SubscriptionPlan.Name : null,
+                planName = x.PurchasedPlanName ?? (x.SubscriptionPlan != null ? x.SubscriptionPlan.Name : null),
                 x.Amount,
                 x.PaymentMethod,
                 x.PaymentStatus,
@@ -760,8 +1320,9 @@ public class SubscriptionController : ControllerBase
                 clinicName = x.Hospital != null ? x.Hospital.Name : null,
                 subscriptionPlanId = x.SubscriptionPlanId,
                 planId = x.SubscriptionPlanId,
-                planName = x.SubscriptionPlan != null ? x.SubscriptionPlan.Name : null,
-                planType = x.SubscriptionPlan != null ? x.SubscriptionPlan.PlanType : null,
+                planName = x.PurchasedPlanName ?? (x.SubscriptionPlan != null ? x.SubscriptionPlan.Name : null),
+                planType = x.PurchasedPlanType ?? (x.SubscriptionPlan != null ? x.SubscriptionPlan.PlanType : null),
+                durationMonths = x.PurchasedDurationMonths ?? (x.SubscriptionPlan != null ? x.SubscriptionPlan.DurationMonths : (int?)null),
                 x.StartDate,
                 x.EndDate,
                 x.Amount,
@@ -829,8 +1390,8 @@ public class SubscriptionController : ControllerBase
                 x.PurchaseType,
                 x.HospitalId,
                 x.SubscriptionPlanId,
-                planName = x.SubscriptionPlan.Name,
-                planType = x.SubscriptionPlan.PlanType,
+                planName = x.PurchasedPlanName ?? (x.SubscriptionPlan != null ? x.SubscriptionPlan.Name : null),
+                planType = x.PurchasedPlanType ?? (x.SubscriptionPlan != null ? x.SubscriptionPlan.PlanType : null),
                 x.Amount,
                 x.PaymentStatus,
                 status = x.ActivatedAt.HasValue ? "Activated" : x.PaymentStatus,
@@ -907,7 +1468,7 @@ public class SubscriptionController : ControllerBase
         if (blocked != null) return blocked;
 
         var plan = await _context.SubscriptionPlans.AsNoTracking()
-            .FirstOrDefaultAsync(x => x.Id == dto.SubscriptionPlanId && x.IsActive);
+            .FirstOrDefaultAsync(x => x.Id == dto.SubscriptionPlanId && x.IsActive && !x.IsDeleted);
         if (plan == null)
             return NotFound(new { message = "Active subscription plan not found." });
         if (!plan.IsAvailableForPurchase)
@@ -932,6 +1493,8 @@ public class SubscriptionController : ControllerBase
             HospitalId = hospitalId,
             AdminCreationStatus = "Created",
             SubscriptionPlanId = plan.Id,
+            PurchasedPlanName = plan.Name,
+            PurchasedPlanType = plan.PlanType,
             PurchaseType = "Initial",
             PurchasedDurationMonths = plan.DurationMonths,
             PurchasedIncludesCms = true,
@@ -1285,7 +1848,7 @@ public class SubscriptionController : ControllerBase
         if (blocked != null) return blocked;
         var now = DateTime.UtcNow;
         var plan = await _context.SubscriptionPlans.AsNoTracking()
-            .FirstOrDefaultAsync(x => x.Id == dto.SubscriptionPlanId && x.IsActive);
+            .FirstOrDefaultAsync(x => x.Id == dto.SubscriptionPlanId && x.IsActive && !x.IsDeleted);
         if (plan == null || !plan.IsAvailableForPurchase)
             return BadRequest(new { message = "Valid active paid plan is required." });
 
@@ -1323,6 +1886,8 @@ public class SubscriptionController : ControllerBase
             Email = (admin.Email ?? string.Empty).Trim().ToLowerInvariant(),
             MobileNumber = admin.MobileNumber ?? string.Empty,
             SubscriptionPlanId = plan.Id,
+            PurchasedPlanName = plan.Name,
+            PurchasedPlanType = plan.PlanType,
             PurchaseType = "Renewal",
             PurchasedDurationMonths = plan.DurationMonths,
             PurchasedIncludesCms = true,
@@ -1409,7 +1974,7 @@ public class SubscriptionController : ControllerBase
             .OrderByDescending(x => x.StartDate).FirstOrDefaultAsync();
         if (current == null) return Conflict(new { message = "An active subscription is required for an upgrade." });
         var plan = await _context.SubscriptionPlans.AsNoTracking().FirstOrDefaultAsync(x =>
-            x.Id == dto.SubscriptionPlanId && x.IsActive && x.IncludesCms);
+            x.Id == dto.SubscriptionPlanId && x.IsActive && !x.IsDeleted && x.IncludesCms);
         if (plan == null || plan.Price <= 0 || !IsValidDuration(plan.DurationMonths))
             return BadRequest(new { message = "Valid active new plan required." });
         if (!plan.CanUpgradeFrom(current, now))
@@ -1441,6 +2006,8 @@ public class SubscriptionController : ControllerBase
             Email = (admin.Email ?? string.Empty).Trim().ToLowerInvariant(),
             MobileNumber = admin.MobileNumber ?? string.Empty,
             SubscriptionPlanId = plan.Id,
+            PurchasedPlanName = plan.Name,
+            PurchasedPlanType = plan.PlanType,
             PurchaseType = "Upgrade",
             OriginalSubscriptionId = current.Id,
             OriginalPaidAmount = current.Amount,
@@ -1534,6 +2101,9 @@ public class SubscriptionController : ControllerBase
         {
             HospitalId = current.HospitalId,
             SubscriptionPlanId = purchase.SubscriptionPlanId,
+            PurchasedPlanName = purchase.PurchasedPlanName ?? purchase.SubscriptionPlan?.Name,
+            PurchasedPlanType = purchase.PurchasedPlanType ?? purchase.SubscriptionPlan?.PlanType,
+            PurchasedDurationMonths = purchase.PurchasedDurationMonths,
             StartDate = now,
             EndDate = now.AddMonths(purchase.PurchasedDurationMonths),
             Amount = purchase.Amount,
@@ -1603,8 +2173,8 @@ public class SubscriptionController : ControllerBase
                 purchaseId = x.Id,
                 x.PurchaseType,
                 x.SubscriptionPlanId,
-                planName = x.SubscriptionPlan.Name,
-                planType = x.SubscriptionPlan.PlanType,
+                planName = x.PurchasedPlanName ?? (x.SubscriptionPlan != null ? x.SubscriptionPlan.Name : null),
+                planType = x.PurchasedPlanType ?? (x.SubscriptionPlan != null ? x.SubscriptionPlan.PlanType : null),
                 durationMonths = x.PurchasedDurationMonths,
                 x.Amount,
                 x.PurchasedMaxBranches,
@@ -1706,6 +2276,9 @@ public class SubscriptionController : ControllerBase
         {
             HospitalId = admin.HospitalId.Value,
             SubscriptionPlanId = purchase.SubscriptionPlanId,
+            PurchasedPlanName = purchase.PurchasedPlanName ?? purchase.SubscriptionPlan?.Name,
+            PurchasedPlanType = purchase.PurchasedPlanType ?? purchase.SubscriptionPlan?.PlanType,
+            PurchasedDurationMonths = purchase.PurchasedDurationMonths,
             StartDate = start,
             EndDate = end,
             Amount = purchase.Amount,
