@@ -818,9 +818,10 @@ app.Use(async (httpContext, next) =>
               IsRoute("/api/subscriptions/history") ||
               IsRoute("/api/subscriptions/renewals/history") ||
               IsPurchaseRoute(@"\A/api/cms/subscription-payments/[0-9]+/status\z"))) ||
-            (HttpMethods.IsPost(method) &&
-             (IsRoute("/api/subscriptions/checkout") ||
-              IsRoute("/api/subscriptions/renewals/checkout") ||
+             (HttpMethods.IsPost(method) &&
+              (IsRoute("/api/subscriptions/checkout") ||
+               IsRoute("/api/subscriptions/free/activate") ||
+               IsRoute("/api/subscriptions/renewals/checkout") ||
               IsRoute("/api/subscriptions/upgrades/checkout") ||
               IsRoute("/api/cms/subscription-payments/verify") ||
               IsPurchaseRoute(@"\A/api/subscriptions/(renewals|upgrades)/[0-9]+/activate\z") ||
@@ -909,7 +910,9 @@ app.Use(async (httpContext, next) =>
         return;
     }
 
-    if (path.StartsWithSegments("/api/Pharmacy", StringComparison.OrdinalIgnoreCase) && !subscription.IncludesPharmacy)
+    if ((path.StartsWithSegments("/api/Pharmacy", StringComparison.OrdinalIgnoreCase) ||
+         path.StartsWithSegments("/api/pharmacists", StringComparison.OrdinalIgnoreCase)) &&
+        !subscription.IncludesPharmacy)
     {
         httpContext.Response.StatusCode = StatusCodes.Status403Forbidden;
         await httpContext.Response.WriteAsJsonAsync(new { message = "Pharmacy module is not included in this subscription." });

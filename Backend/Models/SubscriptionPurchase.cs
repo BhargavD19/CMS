@@ -253,6 +253,16 @@ public class SubscriptionPurchase : IValidatableObject
         Amount > 0m && !IsGatewayPaymentVerified && !PaidAt.HasValue &&
         string.IsNullOrWhiteSpace(GatewayPaymentId);
 
+    [NotMapped]
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool IsFreeInitialActivation =>
+        PurchaseType == "Initial" &&
+        string.Equals(PurchasedPlanType, "Free", StringComparison.OrdinalIgnoreCase) &&
+        Amount == 0m &&
+        GrossNewPlanAmount == 0m &&
+        FinalPayableAmount == 0m &&
+        string.Equals(PaymentMethod, "Free", StringComparison.Ordinal);
+
     // Local evidence only; activation still requires server-side checks
     // for merchant mode, refunds, disputes and clinic entitlement eligibility.
     [NotMapped]
@@ -410,7 +420,7 @@ public class SubscriptionPurchase : IValidatableObject
         }
         else
         {
-            if (Amount <= 0)
+            if (Amount <= 0 && !IsFreeInitialActivation)
             {
                 yield return new ValidationResult(
                     "Initial and renewal purchases must have " +
@@ -428,7 +438,8 @@ public class SubscriptionPurchase : IValidatableObject
         if (!string.IsNullOrWhiteSpace(PaymentMethod) &&
             PaymentMethod != "UPI" &&
             PaymentMethod != "Card" &&
-            PaymentMethod != "NetBanking")
+            PaymentMethod != "NetBanking" &&
+            !(PaymentMethod == "Free" && IsFreeInitialActivation))
         {
             yield return new ValidationResult(
                 "Payment method must be UPI, Card or NetBanking.",

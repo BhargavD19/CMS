@@ -678,6 +678,7 @@ export const normalizeSubscriptionPlan = (plan = {}) => {
     name,
     planType,
     planTypeKnown,
+    isFree: planType === "Free",
     durationMonths,
 
     includesCms:
@@ -1601,18 +1602,11 @@ export const normalizeScheduledSubscription = (
 
 // Subscription storage utilities.
 
-export const readSubscriptionPlans = () =>
-  readStoredJson(
-    SUBSCRIPTION_PLANS_STORAGE_KEY,
-    []
-  ).map(normalizeSubscriptionPlan);
+// Deprecated: subscription plan lists must come live from backend APIs.
+// Kept as a compatibility no-op so old imports cannot return stale cached prices.
+export const readSubscriptionPlans = () => [];
 
-
-export const saveSubscriptionPlans = (items) =>
-  writeStoredJson(
-    SUBSCRIPTION_PLANS_STORAGE_KEY,
-    items.map(normalizeSubscriptionPlan)
-  );
+export const saveSubscriptionPlans = () => [];
 
 
 export const readLandingSubscriptionRequests = () =>
@@ -1779,13 +1773,9 @@ export const fetchSubscriptionPlans =
       );
     }
 
-    const plans = parseList(response).map(
+    return parseList(response).map(
       normalizeSubscriptionPlan
     );
-
-    saveSubscriptionPlans(plans);
-
-    return plans;
   };
 
 
@@ -1889,16 +1879,35 @@ export const createAdminSubscriptionPlan =
 
     const price = Number(plan.price);
 
+    const normalizedType =
+      SUBSCRIPTION_PLAN_TYPES.find(
+        (type) => type.toLowerCase() === String(plan.planType || "").trim().toLowerCase()
+      ) || "Basic";
+    const isFree = normalizedType === "Free";
+
     if (
       !BILLING_CYCLES.some(
         (cycle) =>
           cycle.months === durationMonths
       ) ||
       !Number.isFinite(price) ||
-      price < 0
+      price < 0 ||
+      price > 999999999
     ) {
       throw new Error(
         "Enter a valid cycle and price."
+      );
+    }
+
+    if (isFree && price !== 0) {
+      throw new Error(
+        "Free subscription plans must have a price of 0.00."
+      );
+    }
+
+    if (!isFree && price < 0.01) {
+      throw new Error(
+        "Paid subscription plans must have a price of at least 0.01."
       );
     }
 
@@ -1909,12 +1918,7 @@ export const createAdminSubscriptionPlan =
         plan.name || ""
       ).trim(),
 
-      planType:
-        SUBSCRIPTION_PLAN_TYPES.includes(
-          plan.planType
-        )
-          ? plan.planType
-          : "Basic",
+      planType: normalizedType,
 
       durationMonths,
 
@@ -2034,33 +2038,46 @@ export const updateAdminSubscriptionPlan =
 
     const price = Number(plan.price);
 
-    if (
-      !BILLING_CYCLES.some(
-        (cycle) =>
-          cycle.months === durationMonths
-      ) ||
-      !Number.isFinite(price) ||
-      price < 0.01 ||
-      price > 999999999
-    ) {
-      throw new Error(
-        "Enter a valid billing cycle and price (at least 0.01)."
-      );
-    }
-
-    if (Math.abs(price * 100 - Math.round(price * 100)) > 1e-6) {
-      throw new Error(
-        "Price may have at most 2 decimal places."
-      );
-    }
-
     const normalizedPlanType = SUBSCRIPTION_PLAN_TYPES.find(
       (type) => type.toLowerCase() === String(plan.planType || "").trim().toLowerCase()
     );
 
     if (!normalizedPlanType) {
       throw new Error(
-        "Plan type must be Basic, Super, or Premium."
+        "Plan type must be Free, Basic, Super, or Premium."
+      );
+    }
+
+    const isFree = normalizedPlanType === "Free";
+    if (
+      !BILLING_CYCLES.some(
+        (cycle) =>
+          cycle.months === durationMonths
+      ) ||
+      !Number.isFinite(price) ||
+      price < 0 ||
+      price > 999999999
+    ) {
+      throw new Error(
+        "Enter a valid billing cycle and non-negative price."
+      );
+    }
+
+    if (isFree && price !== 0) {
+      throw new Error(
+        "Free subscription plans must have a price of 0.00."
+      );
+    }
+
+    if (!isFree && price < 0.01) {
+      throw new Error(
+        "Paid subscription plans must have a price of at least 0.01."
+      );
+    }
+
+    if (Math.abs(price * 100 - Math.round(price * 100)) > 1e-6) {
+      throw new Error(
+        "Price may have at most 2 decimal places."
       );
     }
 
@@ -2223,6 +2240,27 @@ export const createSubscriptionCheckout = async ({
       {
         method: "POST",
         body: payload,
+      }
+    )
+  );
+};
+
+// Activate zero-cost Free subscription plan (authenticated Admin, no payment gateway order).
+
+export const activateFreeSubscription = async ({
+  subscriptionPlanId,
+}) => {
+  const planId = Number(subscriptionPlanId);
+  if (!Number.isInteger(planId) || planId < 1) {
+    throw new Error("Select a valid Free subscription plan.");
+  }
+
+  return unwrap(
+    await requestJson(
+      API_ENDPOINTS.subscriptions.activateFree,
+      {
+        method: "POST",
+        body: { subscriptionPlanId: planId },
       }
     )
   );
@@ -3132,17 +3170,6 @@ export const saveSubscriptionPlan = async (
           ...payload,
           id,
         });
-
-  if (saved?.id) {
-    saveSubscriptionPlans([
-      saved,
-
-      ...readSubscriptionPlans().filter(
-        (item) =>
-          String(item.id) !== String(saved.id)
-      ),
-    ]);
-  }
 
   return saved;
 };

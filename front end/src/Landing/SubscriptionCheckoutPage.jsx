@@ -8,8 +8,9 @@ import {
   XCircle,
 } from "lucide-react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import BrandLogo from "../components/BrandLogo";
+import PublicNavbar from "../components/PublicNavbar";
 import {
+  activateFreeSubscription,
   createSubscriptionCheckout,
   fetchSubscriptionPaymentMethods,
   fetchSubscriptionPaymentStatus,
@@ -29,7 +30,6 @@ import {
 import { formatIndianCurrency } from "../utils/format";
 import "./LandingPage.css";
 import AdminRegistration from '../components/payments/AdminRegistration';
-import { useAppBranding } from "../config/appBranding";
 
 const getPaymentOutcome = (response) => {
   const statuses = [
@@ -142,7 +142,6 @@ const getPendingInitialPurchase = (records) => (Array.isArray(records) ? records
 });
 
 export default function SubscriptionCheckoutPage() {
-  const { appName, branding } = useAppBranding();
   const { planId } = useParams();
   const navigate = useNavigate();
   const [plan, setPlan] = useState(null);
@@ -165,6 +164,12 @@ export default function SubscriptionCheckoutPage() {
   const [paymentOutcome, setPaymentOutcome] = useState(null);
   const [checkingPaymentStatus, setCheckingPaymentStatus] = useState(false);
   const [reconciliationState, setReconciliationState] = useState(null);
+  const isFreePlan = Boolean(
+    plan &&
+      (plan.isFree ||
+        String(plan.planType || "").trim().toLowerCase() === "free" ||
+        Number(plan.price) === 0)
+  );
 
   useEffect(() => {
     let active = true;
@@ -199,10 +204,17 @@ export default function SubscriptionCheckoutPage() {
     setLoading(true);
     setPaymentMethodsError("");
     const historyRequest = hasVerifiedAdminSession() ? fetchSubscriptionHistory() : Promise.resolve([]);
-    Promise.all([fetchSubscriptionPlans(), fetchSubscriptionPaymentMethods(), historyRequest])
-      .then(([items, paymentOptions, history]) => {
+    Promise.allSettled([fetchSubscriptionPlans(), fetchSubscriptionPaymentMethods(), historyRequest])
+      .then(([plansResult, paymentOptionsResult, historyResult]) => {
         if (!active) return;
-        const activePlans = items.filter((item) => item.isActive);
+        if (plansResult.status !== "fulfilled") {
+          setPlans([]);
+          setPlan(null);
+          setPaymentMethods([]);
+          setPaymentMethodsError(plansResult.reason?.message || "Unable to load subscription plans right now.");
+          return;
+        }
+        const activePlans = plansResult.value.filter((item) => item.isActive && !item.isDeleted);
         const selected = activePlans.find((item) => String(item.id) === String(planId));
         setPlans(activePlans);
         setPlan(selected);
@@ -211,13 +223,29 @@ export default function SubscriptionCheckoutPage() {
         } else if (sessionStorage.getItem(SUBSCRIPTION_RETURN_PATH_KEY) === `/subscribe/${planId}`) {
           sessionStorage.removeItem(SUBSCRIPTION_RETURN_PATH_KEY);
         }
-        setPaymentMethods(paymentOptions.methods);
-        setGatewayConfigured(paymentOptions.gatewayConfigured);
-        setPaymentMethod((current) =>
-          paymentOptions.methods.some((method) => method.code === current)
-            ? current
-            : paymentOptions.methods[0]?.code || ""
-        );
+        if (paymentOptionsResult.status === "fulfilled") {
+          const paymentOptions = paymentOptionsResult.value;
+          setPaymentMethods(paymentOptions.methods);
+          setGatewayConfigured(paymentOptions.gatewayConfigured);
+          setPaymentMethod((current) =>
+            paymentOptions.methods.some((method) => method.code === current)
+              ? current
+              : paymentOptions.methods[0]?.code || ""
+          );
+        } else {
+          setPaymentMethods([]);
+          setGatewayConfigured(false);
+          const selectedIsFree = Boolean(
+            selected &&
+              (selected.isFree ||
+                String(selected.planType || "").trim().toLowerCase() === "free" ||
+                Number(selected.price) === 0)
+          );
+          if (!selectedIsFree) {
+            setPaymentMethodsError(paymentOptionsResult.reason?.message || "Unable to load payment methods.");
+          }
+        }
+        const history = historyResult.status === "fulfilled" ? historyResult.value : [];
         const pending = getPendingInitialPurchase(history);
         if (pending) {
           const pendingId = getSubscriptionPurchaseId(pending);
@@ -227,13 +255,6 @@ export default function SubscriptionCheckoutPage() {
           const matchingPlan = activePlans.find((item) => String(item.id) === String(pendingPlanId));
           if (matchingPlan) setPlan(matchingPlan);
         }
-      })
-      .catch((failure) => {
-        if (!active) return;
-        setPlans([]);
-        setPlan(null);
-        setPaymentMethods([]);
-        setPaymentMethodsError(failure.message || "Unable to load current plans and payment methods.");
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -289,6 +310,26 @@ export default function SubscriptionCheckoutPage() {
     if (submitLock.current) return;
     if (!account || !hasVerifiedAdminSession()) {
       setSubmitError("Sign in with a verified Admin account before starting subscription checkout.");
+      return;
+    }
+    if (isFreePlan) {
+      if (!plan || !confirmed) {
+        setSubmitError("Confirm your selected Free subscription plan before continuing.");
+        return;
+      }
+      submitLock.current = true;
+      setSubmitting(true);
+      setSubmitError("");
+      try {
+        await activateFreeSubscription({ subscriptionPlanId: plan.id });
+        if (await continueToDashboardIfActivated()) return;
+        navigate("/subscription", { replace: true });
+      } catch (failure) {
+        setSubmitError(failure.message || "Unable to activate Free subscription plan.");
+      } finally {
+        submitLock.current = false;
+        setSubmitting(false);
+      }
       return;
     }
     if (!plan || !confirmed || !paymentMethod || !paymentMethods.some(method => method.code === paymentMethod)) {
@@ -469,17 +510,12 @@ export default function SubscriptionCheckoutPage() {
 
   return (
     <main className="subscription-page">
-      <header className="subscription-page-nav">
-        <Link to="/" className="subscription-page-brand">
-          <BrandLogo size={24} />
-          <span>
-            <b>{branding?.headerBrandName || appName}</b>
-          </span>
-        </Link>
+      <PublicNavbar />
+      <div className="subscription-page-subbar">
         <Link to="/plans" className="subscription-back">
           <ArrowLeft size={16} /> Change plan
         </Link>
-      </header>
+      </div>
 
       {loading ? (
         <div className="landing-plan-state">Loading selected plan...</div>
@@ -510,6 +546,9 @@ export default function SubscriptionCheckoutPage() {
               <p>{plan.name}</p><p>Branches: {plan.maxBranches ?? "Not specified"} · Appointments/day: {plan.dailyAppointmentLimit ?? "Not specified"}</p><ul>{plan.benefits.map(benefit => <li key={benefit}>{benefit}</li>)}</ul>
               <p className="landing-lab-summary">
                 {plan.includesLab ? "With Lab" : "Without Lab"}
+              </p>
+              <p className="landing-lab-summary">
+                {plan.includesPharmacy ? "With Pharmacy" : "Without Pharmacy"}
               </p>
             </aside>
 
@@ -623,25 +662,36 @@ export default function SubscriptionCheckoutPage() {
                 </dl>
               </section>
 
-              <fieldset className="landing-payment-methods" disabled={!gatewayConfigured || !paymentMethods.length || submitting || Boolean(purchaseId)}>
-                <legend>Payment option</legend>
-                {paymentMethods.map((method) => (
-                  <label key={method.code}>
-                    <input
-                      type="radio"
-                      name="paymentMethod"
-                      value={method.code}
-                      checked={paymentMethod === method.code}
-                      onChange={(event) =>
-                        setPaymentMethod(event.target.value)
-                      }
-                    />
-                    <span>{method.name}</span>
-                  </label>
-                ))}
-              </fieldset>
-              {!gatewayConfigured || !paymentMethods.length ? <p className="landing-payment-error" role="status">Online payment is currently unavailable. Please contact the platform administrator to enable subscription payments.</p> : null}
-              {paymentMethodsError ? <div className="landing-payment-error" role="alert">{paymentMethodsError}</div> : null}
+              {isFreePlan ? (
+                <div className="landing-demo-payment-settings" role="note">
+                  <strong>Zero-Cost Free Plan Activation</strong>
+                  <p className="landing-demo-payment-note">
+                    No payment is required. Activating this plan provisions CMS access with the listed clinic branch, daily appointment, and module limits for eligible first-time clinics.
+                  </p>
+                </div>
+              ) : (
+                <>
+                  <fieldset className="landing-payment-methods" disabled={!gatewayConfigured || !paymentMethods.length || submitting || Boolean(purchaseId)}>
+                    <legend>Payment option</legend>
+                    {paymentMethods.map((method) => (
+                      <label key={method.code}>
+                        <input
+                          type="radio"
+                          name="paymentMethod"
+                          value={method.code}
+                          checked={paymentMethod === method.code}
+                          onChange={(event) =>
+                            setPaymentMethod(event.target.value)
+                          }
+                        />
+                        <span>{method.name}</span>
+                      </label>
+                    ))}
+                  </fieldset>
+                  {!gatewayConfigured || !paymentMethods.length ? <p className="landing-payment-error" role="status">Online payment is currently unavailable. Please contact the platform administrator to enable subscription payments.</p> : null}
+                  {paymentMethodsError ? <div className="landing-payment-error" role="alert">{paymentMethodsError}</div> : null}
+                </>
+              )}
 
               <label className="landing-payment-confirm">
                 <input
@@ -651,8 +701,10 @@ export default function SubscriptionCheckoutPage() {
                   onChange={(event) => setConfirmed(event.target.checked)}
                 />
                 <span>
-                  <CheckCircle2 size={18} /> I confirm the selected plan,
-                  price, and payment option.
+                  <CheckCircle2 size={18} />{" "}
+                  {isFreePlan
+                    ? "I confirm activating the selected Free subscription plan and its configured limits."
+                    : "I confirm the selected plan, price, and payment option."}
                 </span>
               </label>
 
@@ -665,11 +717,20 @@ export default function SubscriptionCheckoutPage() {
               <button
                 className="landing-pay-button"
                 type="submit"
-                disabled={!account || !confirmed || submitting || !gatewayConfigured || !paymentMethod || !paymentMethods.length}
+                disabled={
+                  !account ||
+                  !confirmed ||
+                  submitting ||
+                  (!isFreePlan && (!gatewayConfigured || !paymentMethod || !paymentMethods.length))
+                }
               >
                 {submitting
-                  ? "Initiating payment..."
-                  : "Initiate Payment"}{" "}
+                  ? isFreePlan
+                    ? "Activating Free plan..."
+                    : "Initiating payment..."
+                  : isFreePlan
+                    ? "Activate Free Plan"
+                    : "Initiate Payment"}{" "}
                 <ArrowRight size={17} />
               </button>
               <small className="landing-payment-note">

@@ -121,12 +121,21 @@ public class SubscriptionController : ControllerBase
     // ============================================================
 
     [AllowAnonymous]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
     [HttpGet("public/plans")]
     public async Task<IActionResult> GetPublicPlans()
     {
+        if (Response?.Headers != null)
+        {
+            Response.Headers.CacheControl = "no-store, no-cache, must-revalidate";
+            Response.Headers.Pragma = "no-cache";
+        }
+
         var rawPlans = await _context.SubscriptionPlans
             .AsNoTracking()
-            .Where(x => x.IsActive && !x.IsDeleted && x.IncludesCms && x.Price > 0 &&
+            .Where(x => x.IsActive && !x.IsDeleted && x.IncludesCms &&
+                        ((x.PlanType == "Free" && x.Price == 0m) ||
+                         ((x.PlanType == "Basic" || x.PlanType == "Super" || x.PlanType == "Premium") && x.Price > 0m)) &&
                         (x.DurationMonths == 1 || x.DurationMonths == 3 ||
                          x.DurationMonths == 6 || x.DurationMonths == 12))
             .OrderBy(x => x.Price)
@@ -152,6 +161,7 @@ public class SubscriptionController : ControllerBase
             x.id,
             x.name,
             x.planType,
+            isFree = string.Equals(x.planType, "Free", StringComparison.OrdinalIgnoreCase),
             x.price,
             x.durationMonths,
             x.includesCms,
@@ -170,11 +180,18 @@ public class SubscriptionController : ControllerBase
     // ============================================================
 
     [Authorize(Roles = "SuperAdmin")]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
     [HttpGet("plans")]
     [HttpGet("admin/plans")]
     [HttpGet("~/api/subscription-plans")]
     public async Task<IActionResult> Plans()
     {
+        if (Response?.Headers != null)
+        {
+            Response.Headers.CacheControl = "no-store, no-cache, must-revalidate";
+            Response.Headers.Pragma = "no-cache";
+        }
+
         var plans = await _context.SubscriptionPlans
             .AsNoTracking()
             .Where(x => !x.IsDeleted)
@@ -187,11 +204,18 @@ public class SubscriptionController : ControllerBase
     }
 
     [Authorize(Roles = "SuperAdmin")]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
     [HttpGet("plans/{id:int}")]
     [HttpGet("admin/plans/{id:int}")]
     [HttpGet("~/api/subscription-plans/{id:int}")]
     public async Task<IActionResult> GetPlanById(int id)
     {
+        if (Response?.Headers != null)
+        {
+            Response.Headers.CacheControl = "no-store, no-cache, must-revalidate";
+            Response.Headers.Pragma = "no-cache";
+        }
+
         var plan = await _context.SubscriptionPlans
             .AsNoTracking()
             .FirstOrDefaultAsync(x => x.Id == id && !x.IsDeleted);
@@ -567,8 +591,8 @@ public class SubscriptionController : ControllerBase
     [HttpPatch("admin/plans/{id:int}/price")]
     public async Task<IActionResult> UpdatePlanPrice(int id, [FromBody] PlanPriceDto dto)
     {
-        if (dto == null || dto.Price < 0.01m || dto.Price > 999999999m || decimal.Round(dto.Price, 2) != dto.Price)
-            return BadRequest(new { message = "Price must be between 0.01 and 999999999 with at most 2 decimal places." });
+        if (dto == null || dto.Price < 0m || dto.Price > 999999999m || decimal.Round(dto.Price, 2) != dto.Price)
+            return BadRequest(new { message = "Price must be between 0.00 and 999999999 with at most 2 decimal places." });
 
         await using var transaction = await _context.Database.BeginTransactionAsync(IsolationLevel.Serializable);
 
@@ -576,6 +600,10 @@ public class SubscriptionController : ControllerBase
         if (plan == null || plan.IsDeleted) return NotFound(new { message = "Subscription plan not found." });
         if (!plan.IncludesCms || !IsValidDuration(plan.DurationMonths))
             return Conflict(new { message = "This legacy plan is not a valid CMS subscription offering." });
+        if (plan.IsFreePlan && dto.Price != 0m)
+            return BadRequest(new { message = "Free subscription plans must have a price of 0.00." });
+        if (!plan.IsFreePlan && dto.Price < 0.01m)
+            return BadRequest(new { message = "Price must be between 0.01 and 999999999 with at most 2 decimal places." });
 
         var now = DateTime.UtcNow;
         var actorUserId = GetActorUserId();
@@ -700,7 +728,7 @@ public class SubscriptionController : ControllerBase
 
     private async Task<SubscriptionPlan?> LoadPlanForUpdateAsync(int id)
     {
-        if (_context.Database.IsRelational())
+        if (_context.Database.IsMySql())
         {
             return await _context.SubscriptionPlans
                 .FromSqlInterpolated($"SELECT * FROM SubscriptionPlans WHERE Id = {id} FOR UPDATE")
@@ -839,8 +867,9 @@ public class SubscriptionController : ControllerBase
         effectiveIsActive = true;
 
         if (dto == null) return "Plan details are required.";
-        if (NormalizePlanType(dto.PlanType) == null)
-            return "Plan type must be Basic, Super, or Premium.";
+        var normalizedType = NormalizePlanType(dto.PlanType);
+        if (normalizedType == null)
+            return "Plan type must be Free, Basic, Super, or Premium.";
         if (string.IsNullOrWhiteSpace(dto.Name) || dto.Name.Trim().Length > 120)
             return "Plan name is required (maximum 120 characters).";
 
@@ -863,8 +892,16 @@ public class SubscriptionController : ControllerBase
         if (!dto.IncludesCms) return "CMS is mandatory for every plan.";
         if (dto.MaxBranches < 1 || dto.MaxBranches > 10000) return "MaxBranches must be between 1 and 10000.";
         if (dto.DailyAppointmentLimit < 1 || dto.DailyAppointmentLimit > 1000000) return "DailyAppointmentLimit must be between 1 and 1000000.";
-        if (dto.Price < 0.01m || dto.Price > 999999999m || decimal.Round(dto.Price, 2) != dto.Price)
+
+        if (string.Equals(normalizedType, "Free", StringComparison.OrdinalIgnoreCase))
+        {
+            if (dto.Price != 0m)
+                return "Free subscription plans must have a price of 0.00.";
+        }
+        else if (dto.Price < 0.01m || dto.Price > 999999999m || decimal.Round(dto.Price, 2) != dto.Price)
+        {
             return "Price must be between 0.01 and 999999999 with a maximum of two decimal places.";
+        }
 
         if (!string.IsNullOrWhiteSpace(dto.Status))
         {
@@ -917,13 +954,8 @@ public class SubscriptionController : ControllerBase
             StringComparison.OrdinalIgnoreCase);
     }
 
-    private static string? NormalizePlanType(string? value)
-    {
-        if (string.Equals(value?.Trim(), "Basic", StringComparison.OrdinalIgnoreCase)) return "Basic";
-        if (string.Equals(value?.Trim(), "Super", StringComparison.OrdinalIgnoreCase)) return "Super";
-        if (string.Equals(value?.Trim(), "Premium", StringComparison.OrdinalIgnoreCase)) return "Premium";
-        return null;
-    }
+    private static string? NormalizePlanType(string? value) =>
+        SubscriptionPlan.NormalizePlanType(value);
 
     // ============================================================
     // SUPER ADMIN - GET ALL CLINIC SUBSCRIPTIONS
@@ -1088,8 +1120,8 @@ public class SubscriptionController : ControllerBase
         };
         var canManage = isAdmin && currentUser.EmailVerified && !currentUser.MustChangePassword;
         var canCheckout = canManage && !hasUnresolvedPurchase;
-        var tier = Tier(current?.planType);
-        var canUpgrade = canCheckout && current != null && scheduled == null && tier > 0 && tier < 3;
+        var tier = SubscriptionPlan.GetTierLevel(current?.planType);
+        var canUpgrade = canCheckout && current != null && scheduled == null && tier > 0 && tier < SubscriptionPlan.GetTierLevel("Premium");
         var active = current != null;
 
         // Clinic details are scoped to the authenticated user's assigned hospital.
@@ -1187,7 +1219,9 @@ public class SubscriptionController : ControllerBase
             allowedActions = new
             {
                 purchase = canCheckout && lifecycle == "NeverSubscribed",
-                renew = canCheckout && scheduled == null && (lifecycle == "Active" || lifecycle == "Expired"),
+                renew = canCheckout && scheduled == null &&
+                    ((lifecycle == "Active" && !string.Equals(current?.planType, "Free", StringComparison.OrdinalIgnoreCase)) ||
+                     lifecycle == "Expired"),
                 upgrade = canUpgrade,
                 resumePayment = canManage && pending != null &&
                     (pending.PaymentStatus == "Pending" || pending.PaymentStatus == "Failed"),
@@ -1240,7 +1274,11 @@ public class SubscriptionController : ControllerBase
             .Where(x => x.HospitalId == hospitalId && x.AdminUserId == adminUserId &&
                 x.SubscriptionPlanId == planId && x.Amount == amount &&
                 x.ActivatedAt == subscriptionKey.CreatedAt && x.PaymentStatus == "Paid" &&
-                x.IsGatewayPaymentVerified &&
+                (x.IsGatewayPaymentVerified ||
+                 (x.PurchaseType == "Initial" &&
+                  x.PurchasedPlanType == "Free" &&
+                  x.Amount == 0m &&
+                  x.PaymentMethod == "Free")) &&
                 (x.PurchaseType == "Initial" || x.PurchaseType == "Renewal" || x.PurchaseType == "Upgrade"))
             .Select(x => new
             {
@@ -1354,9 +1392,18 @@ public class SubscriptionController : ControllerBase
 
     // All checkout paths acquire the same clinic lock inside a serializable transaction.
     private async Task<bool> LockClinicAsync(int hospitalId) =>
-        (await _context.Hospitals.FromSqlInterpolated(
-            $"SELECT * FROM Hospitals WHERE Id = {hospitalId} FOR UPDATE")
-            .AsNoTracking().ToListAsync()).Count > 0;
+        _context.Database.IsMySql()
+            ? (await _context.Hospitals.FromSqlInterpolated(
+                $"SELECT * FROM Hospitals WHERE Id = {hospitalId} FOR UPDATE")
+                .AsNoTracking().ToListAsync()).Count > 0
+            : await _context.Hospitals.AsNoTracking().AnyAsync(x => x.Id == hospitalId);
+
+    private Task<User?> LockActiveAdminForUpdateAsync(int adminId) =>
+        _context.Database.IsMySql()
+            ? _context.Users
+                .FromSqlInterpolated($"SELECT * FROM Users WHERE Id = {adminId} AND Role = 'Admin' AND IsActive = 1 FOR UPDATE")
+                .FirstOrDefaultAsync()
+            : _context.Users.FirstOrDefaultAsync(x => x.Id == adminId && x.Role == "Admin" && x.IsActive);
 
     private async Task<IActionResult?> CheckUnresolvedAsync(int hospitalId, int adminId)
     {
@@ -1474,6 +1521,14 @@ public class SubscriptionController : ControllerBase
             .FirstOrDefaultAsync(x => x.Id == dto.SubscriptionPlanId && x.IsActive && !x.IsDeleted);
         if (plan == null)
             return NotFound(new { message = "Active subscription plan not found." });
+        if (plan.IsFreePlan || plan.Price <= 0m)
+        {
+            return BadRequest(new
+            {
+                message = "Free subscription plans do not use paid checkout. Activate the plan directly.",
+                code = "FREE_PLAN_ACTIVATION_REQUIRED"
+            });
+        }
         if (!plan.IsAvailableForPurchase)
             return BadRequest(new { message = "Selected subscription plan is not available for checkout." });
 
@@ -1553,6 +1608,216 @@ public class SubscriptionController : ControllerBase
         public string? MobileNumber { get; set; }
         public int SubscriptionPlanId { get; set; }
         public string? PaymentMethod { get; set; }
+    }
+
+    // ============================================================
+    // ADMIN - ACTIVATE ZERO-COST FREE SUBSCRIPTION (NO GATEWAY ORDER)
+    // POST /api/subscriptions/free/activate
+    // Validates authenticated Admin, clinic setup, and one-time Free eligibility.
+    // ============================================================
+    [Authorize(Roles = "Admin")]
+    [HttpPost("free/activate")]
+    public async Task<IActionResult> ActivateFreePlan([FromBody] FreeSubscriptionActivationDto dto)
+    {
+        if (dto == null || dto.SubscriptionPlanId <= 0)
+            return BadRequest(new { message = "Valid subscription plan is required." });
+
+        var adminId = GetCurrentUserId();
+        if (adminId <= 0)
+            return Unauthorized(new { message = "Invalid Admin token." });
+
+        await using var tx = _context.Database.IsRelational()
+            ? await _context.Database.BeginTransactionAsync(IsolationLevel.Serializable)
+            : null;
+
+        var admin = await LockActiveAdminForUpdateAsync(adminId);
+        if (admin == null) return Unauthorized();
+        if (!admin.EmailVerified)
+            return StatusCode(403, new { message = "Verify your email before activating a subscription." });
+        if (admin.MustChangePassword)
+            return StatusCode(403, new { message = "Change your temporary password before activating a subscription." });
+        if (!admin.HospitalId.HasValue)
+            return Conflict(new { message = "Create your clinic before selecting a subscription.", clinicCreationRequired = true });
+
+        var hospitalId = admin.HospitalId.Value;
+        var clinicExists = await LockClinicAsync(hospitalId);
+        if (!clinicExists)
+            return Conflict(new { message = "The Admin's assigned clinic was not found." });
+
+        var plan = await _context.SubscriptionPlans.AsNoTracking()
+            .FirstOrDefaultAsync(x => x.Id == dto.SubscriptionPlanId && x.IsActive && !x.IsDeleted);
+        if (plan == null)
+            return NotFound(new { message = "Active subscription plan not found." });
+
+        if (!plan.IsFreePlan || plan.Price != 0m || !plan.IncludesCms || !IsValidDuration(plan.DurationMonths))
+        {
+            return BadRequest(new
+            {
+                message = "Selected plan is not a valid zero-cost Free subscription plan.",
+                code = "INVALID_FREE_PLAN"
+            });
+        }
+
+        if (await _context.ClinicSubscriptions.AsNoTracking().AnyAsync(x => x.HospitalId == hospitalId) ||
+            await _context.SubscriptionPurchases.AsNoTracking().AnyAsync(x => x.HospitalId == hospitalId && x.ActivatedAt != null))
+        {
+            return Conflict(new
+            {
+                message = "This clinic already has subscription history. Free plans are only available for eligible first-time onboarding.",
+                code = "FREE_PLAN_NOT_ELIGIBLE"
+            });
+        }
+
+        var blocked = await CheckUnresolvedAsync(hospitalId, admin.Id);
+        if (blocked != null) return blocked;
+
+        var normalizedEmail = (admin.Email ?? string.Empty).Trim().ToLowerInvariant();
+        var normalizedMobile = (admin.MobileNumber ?? string.Empty).Trim();
+        var hasClaimedFreeBefore = await _context.SubscriptionPurchases.AsNoTracking()
+            .AnyAsync(x =>
+                (x.PurchasedPlanType == "Free" || x.Amount == 0m) &&
+                (x.AdminUserId == admin.Id ||
+                 (!string.IsNullOrEmpty(normalizedEmail) && x.Email.ToLower() == normalizedEmail) ||
+                 (!string.IsNullOrEmpty(normalizedMobile) && x.MobileNumber == normalizedMobile)));
+
+        if (!hasClaimedFreeBefore)
+        {
+            hasClaimedFreeBefore = await _context.ClinicSubscriptions.AsNoTracking()
+                .AnyAsync(x =>
+                    x.CreatedByUserId == admin.Id &&
+                    (x.PurchasedPlanType == "Free" || x.Amount == 0m));
+        }
+
+        if (hasClaimedFreeBefore)
+        {
+            return Conflict(new
+            {
+                message = "A Free subscription has already been used for this clinic owner account, email, or mobile number.",
+                code = "FREE_PLAN_ALREADY_CLAIMED"
+            });
+        }
+
+        var activeBranchCount = await _context.Branches.AsNoTracking()
+            .CountAsync(x => x.HospitalId == hospitalId && x.IsActive);
+        if (activeBranchCount > plan.MaxBranches)
+        {
+            return Conflict(new
+            {
+                message =
+                    $"Selected Free plan allows up to {plan.MaxBranches} active branch(es), " +
+                    $"but your clinic currently has {activeBranchCount} active branch(es)."
+            });
+        }
+
+        var now = DateTime.UtcNow;
+        var purchase = new SubscriptionPurchase
+        {
+            Name = admin.Name ?? string.Empty,
+            Email = normalizedEmail,
+            MobileNumber = normalizedMobile,
+            AdminUserId = admin.Id,
+            HospitalId = hospitalId,
+            AdminCreationStatus = "Created",
+            SubscriptionPlanId = plan.Id,
+            PurchasedPlanName = plan.Name,
+            PurchasedPlanType = "Free",
+            PurchaseType = "Initial",
+            PurchasedDurationMonths = plan.DurationMonths,
+            PurchasedIncludesCms = true,
+            PurchasedIncludesLab = plan.IncludesLab,
+            PurchasedIncludesPharmacy = plan.IncludesPharmacy,
+            PurchasedMaxBranches = plan.MaxBranches,
+            PurchasedDailyAppointmentLimit = plan.DailyAppointmentLimit,
+            Amount = 0m,
+            GrossNewPlanAmount = 0m,
+            FinalPayableAmount = 0m,
+            PaymentMethod = "Free",
+            PaymentStatus = "Paid",
+            IsGatewayPaymentVerified = false,
+            GatewayMode = null,
+            PaidAt = now,
+            ActivatedAt = now,
+            CreatedAt = now
+        };
+
+        _context.SubscriptionPurchases.Add(purchase);
+
+        var subscription = new ClinicSubscription
+        {
+            HospitalId = hospitalId,
+            SubscriptionPlanId = plan.Id,
+            PurchasedPlanName = plan.Name,
+            PurchasedPlanType = "Free",
+            PurchasedDurationMonths = plan.DurationMonths,
+            StartDate = now,
+            EndDate = now.AddMonths(plan.DurationMonths),
+            Amount = 0m,
+            Status = "Active",
+            IncludesCms = true,
+            IncludesLab = plan.IncludesLab,
+            IncludesPharmacy = plan.IncludesPharmacy,
+            PurchasedMaxBranches = plan.MaxBranches,
+            PurchasedDailyAppointmentLimit = plan.DailyAppointmentLimit,
+            CreatedByUserId = admin.Id,
+            CreatedAt = now
+        };
+
+        _context.ClinicSubscriptions.Add(subscription);
+        await _context.SaveChangesAsync();
+
+        QueueSuperAdminSubscriptionNotification(
+            "Free subscription activated",
+            $"Admin {admin.Email} activated Free plan {plan.Name} (#{plan.Id}) for clinic #{hospitalId}; validity {plan.DurationMonths} month(s).");
+
+        _context.AuditLogs.Add(new AuditLog
+        {
+            UserId = admin.Id,
+            UserName = admin.Email ?? admin.Name ?? "Admin",
+            Role = "Admin",
+            Action = "FreeSubscriptionActivated",
+            SystemAction = $"Activated Free plan #{plan.Id} ({plan.Name}) for clinic #{hospitalId}; purchase #{purchase.Id}, subscription #{subscription.Id}.",
+            IpAddress = HttpContext?.Connection?.RemoteIpAddress?.ToString(),
+            Browser = Request?.Headers.UserAgent.FirstOrDefault(),
+            IsLoginActivity = false,
+            Timestamp = now,
+            LoginTime = now
+        });
+
+        await _context.SaveChangesAsync();
+        if (tx != null)
+            await tx.CommitAsync();
+
+        return StatusCode(201, new
+        {
+            message = "Free subscription plan activated successfully.",
+            purchaseId = purchase.Id,
+            subscriptionId = subscription.Id,
+            hospitalId,
+            clinicId = hospitalId,
+            purchaseType = purchase.PurchaseType,
+            planId = plan.Id,
+            planName = plan.Name,
+            planType = "Free",
+            isFree = true,
+            durationMonths = plan.DurationMonths,
+            startDate = subscription.StartDate,
+            endDate = subscription.EndDate,
+            includesCms = subscription.IncludesCms,
+            includesLab = subscription.IncludesLab,
+            includesPharmacy = subscription.IncludesPharmacy,
+            maxBranches = subscription.PurchasedMaxBranches,
+            dailyAppointmentLimit = subscription.PurchasedDailyAppointmentLimit,
+            amount = 0m,
+            currency = "INR",
+            paymentMethod = purchase.PaymentMethod,
+            paymentStatus = purchase.PaymentStatus,
+            subscriptionActive = true
+        });
+    }
+
+    public sealed class FreeSubscriptionActivationDto
+    {
+        public int SubscriptionPlanId { get; set; }
     }
 
 
@@ -1832,10 +2097,10 @@ public class SubscriptionController : ControllerBase
             return BadRequest(new { message = "Valid subscription plan is required." });
 
         var userId = GetCurrentUserId();
-        await using var tx = await _context.Database.BeginTransactionAsync(IsolationLevel.Serializable);
-        var admin = (await _context.Users.FromSqlInterpolated($"SELECT * FROM Users WHERE Id = {userId} FOR UPDATE")
-            .ToListAsync())
-            .FirstOrDefault(x => x.Id == userId && x.Role == "Admin" && x.IsActive);
+        await using var tx = _context.Database.IsRelational()
+            ? await _context.Database.BeginTransactionAsync(IsolationLevel.Serializable)
+            : null;
+        var admin = await LockActiveAdminForUpdateAsync(userId);
         if (admin == null) return Unauthorized();
         if (!admin.HospitalId.HasValue)
             return Conflict(new { message = "Create your clinic before renewing." });
@@ -1852,7 +2117,11 @@ public class SubscriptionController : ControllerBase
         var now = DateTime.UtcNow;
         var plan = await _context.SubscriptionPlans.AsNoTracking()
             .FirstOrDefaultAsync(x => x.Id == dto.SubscriptionPlanId && x.IsActive && !x.IsDeleted);
-        if (plan == null || !plan.IsAvailableForPurchase)
+        if (plan == null)
+            return BadRequest(new { message = "Valid active paid plan is required." });
+        if (plan.IsFreePlan || plan.Price <= 0m)
+            return Conflict(new { message = "Free plans cannot be used for subscription renewal.", code = "FREE_PLAN_RENEWAL_NOT_ALLOWED" });
+        if (!plan.IsAvailableForPurchase)
             return BadRequest(new { message = "Valid active paid plan is required." });
 
         var previous = await _context.ClinicSubscriptions.AsNoTracking().Include(x => x.SubscriptionPlan)
@@ -1951,11 +2220,10 @@ public class SubscriptionController : ControllerBase
             return BadRequest(new { message = "Valid new subscription plan is required." });
 
         var userId = GetCurrentUserId();
-        await using var tx = await _context.Database.BeginTransactionAsync(IsolationLevel.Serializable);
-        var admin = (await _context.Users.FromSqlInterpolated($"SELECT * FROM Users WHERE Id = {userId} FOR UPDATE")
-            .ToListAsync())
-            .FirstOrDefault(x =>
-                x.Id == userId && x.Role == "Admin" && x.IsActive);
+        await using var tx = _context.Database.IsRelational()
+            ? await _context.Database.BeginTransactionAsync(IsolationLevel.Serializable)
+            : null;
+        var admin = await LockActiveAdminForUpdateAsync(userId);
         if (admin == null) return Unauthorized();
         if (!admin.HospitalId.HasValue) return Conflict(new { message = "Clinic onboarding required." });
         var method = NormalizePaymentMethod(dto.PaymentMethod);
@@ -1978,8 +2246,10 @@ public class SubscriptionController : ControllerBase
         if (current == null) return Conflict(new { message = "An active subscription is required for an upgrade." });
         var plan = await _context.SubscriptionPlans.AsNoTracking().FirstOrDefaultAsync(x =>
             x.Id == dto.SubscriptionPlanId && x.IsActive && !x.IsDeleted && x.IncludesCms);
-        if (plan == null || plan.Price <= 0 || !IsValidDuration(plan.DurationMonths))
+        if (plan == null || !IsValidDuration(plan.DurationMonths))
             return BadRequest(new { message = "Valid active new plan required." });
+        if (plan.IsFreePlan || plan.Price <= 0m)
+            return Conflict(new { message = "Cannot upgrade to a Free subscription plan.", code = "FREE_PLAN_UPGRADE_NOT_ALLOWED" });
         if (!plan.CanUpgradeFrom(current, now))
             return Conflict(new { message = "Upgrade requires a higher tier and preservation of purchased entitlements." });
 
@@ -2144,14 +2414,6 @@ public class SubscriptionController : ControllerBase
             dailyAppointmentLimit = replacement.PurchasedDailyAppointmentLimit
         });
     }
-
-    private static int Tier(string? type) => type?.Trim().ToUpperInvariant() switch
-    {
-        "BASIC" => 1,
-        "SUPER" => 2,
-        "PREMIUM" => 3,
-        _ => 0
-    };
 
     // ============================================================
     // ADMIN - RENEWAL PURCHASE HISTORY

@@ -147,6 +147,7 @@ export const API_ENDPOINTS = {
     adminPlanById: "subscriptions/admin/plans/{id}",
     adminPlanPrice: "subscriptions/admin/plans/{id}/price",
     checkout: "subscriptions/checkout",
+    activateFree: "subscriptions/free/activate",
     history: "subscriptions/history",
     paymentMethods: "subscriptions/payment-methods",
     initiatePayment: "subscriptions/payments/initiate",

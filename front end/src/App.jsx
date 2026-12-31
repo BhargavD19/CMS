@@ -97,7 +97,7 @@ const PatientRoute = ({ children }) => {
 function resolveRouteTitle(pathname = "/") {
   const path = String(pathname || "/").toLowerCase();
   if (path === "/" || path === "") return "";
-  if (path === "/plans") return "Plans";
+  if (path === "/plans" || path === "/pricing") return "Pricing & Plans";
   if (path.startsWith("/subscribe/")) return "Subscription Checkout";
   if (path.startsWith("/register/clinic-owner")) return "Clinic Registration";
   if (path === "/terms-and-conditions" || path === "/terms") return "Terms & Conditions";
@@ -201,6 +201,7 @@ function App() {
         <Route path="/reports" element={<LandingPage />} />
         <Route path="/contact" element={<LandingPage />} />
         <Route path="/plans" element={<PlansPage />} />
+        <Route path="/pricing" element={<PlansPage />} />
         <Route path="/subscribe/:planId" element={<SubscriptionCheckoutPage />} />
         <Route path="/register/clinic-owner" element={<ClinicOwnerRegistrationPage />} />
         <Route path="/terms-and-conditions" element={<TermsAndConditionsPage />} />

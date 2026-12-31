@@ -1,36 +1,19 @@
 import React from "react";
-import { Link } from "react-router-dom";
 import { ArrowLeft } from "lucide-react";
+import { Link } from "react-router-dom";
 import { useAppBranding } from "../config/appBranding";
 import BrandLogo from "../components/BrandLogo";
+import PublicNavbar from "../components/PublicNavbar";
 import "../Landing/LandingPage.css";
 import "./LegalPage.css";
 
 function LegalLayout({ documentKey }) {
-  const { appName, branding } = useAppBranding();
+  const { appName } = useAppBranding();
   const isPrivacy = documentKey === "privacy";
 
   return (
     <div className="legal-page">
-      <header className="landing-nav">
-        <Link to="/" className="landing-brand">
-          <BrandLogo size={20} strokeWidth={2.5} />
-          <strong>{branding?.headerBrandName || appName}</strong>
-        </Link>
-
-        <div className="landing-nav-center">
-          <Link to="/" className="landing-nav-link">Home</Link>
-          <Link to="/plans" className="landing-nav-link">Plans</Link>
-          <Link to="/terms-and-conditions" className="landing-nav-link">Terms</Link>
-          <Link to="/privacy-policy" className="landing-nav-link">Privacy</Link>
-        </div>
-
-        <div className="landing-nav-actions">
-          <Link to="/login" className="landing-nav-button">
-            Sign In
-          </Link>
-        </div>
-      </header>
+      <PublicNavbar />
 
       <main className="legal-shell">
         <article className="legal-card">

@@ -150,7 +150,16 @@ function Subscriptions() {
       setEditError("Select a valid billing cycle.");
       return;
     }
-    if (!Number.isFinite(numericPrice) || numericPrice < 0.01 || numericPrice > 999999999) {
+    const isFreeEditPlan = editForm.planType === "Free";
+    if (!Number.isFinite(numericPrice) || numericPrice < 0 || numericPrice > 999999999) {
+      setEditError("Enter a valid non-negative price.");
+      return;
+    }
+    if (isFreeEditPlan && numericPrice !== 0) {
+      setEditError("Free plans must have a price of 0.00.");
+      return;
+    }
+    if (!isFreeEditPlan && numericPrice < 0.01) {
       setEditError("Price must be between 0.01 and 999999999.");
       return;
     }
@@ -352,7 +361,7 @@ function Subscriptions() {
     plan.durationMonths === Number(pricing.months);
   const pricingPlan = [...plans].reverse().find(matchesSelectedCombination);
   useEffect(() => {
-    setPricing((current) => ({ ...current, price: pricingPlan ? String(pricingPlan.price) : "", maxBranches: pricingPlan?.maxBranches ?? "", dailyAppointmentLimit: pricingPlan?.dailyAppointmentLimit ?? "", benefits: (pricingPlan?.benefits || []).join("\n") }));
+    setPricing((current) => ({ ...current, price: pricingPlan ? String(pricingPlan.price) : current.planType === "Free" ? "0" : "", maxBranches: pricingPlan?.maxBranches ?? "", dailyAppointmentLimit: pricingPlan?.dailyAppointmentLimit ?? "", benefits: (pricingPlan?.benefits || []).join("\n") }));
   }, [pricingPlan, pricing.planType, pricing.includesLab, pricing.includesPharmacy, pricing.months]);
 
   useEffect(() => {
@@ -408,15 +417,27 @@ function Subscriptions() {
     try {
       const typePlans = plans.filter(plan => plan.planType === pricing.planType);
       const savedLimits = [...new Set(typePlans.map(plan => plan.dailyAppointmentLimit))];
-      const appointmentLimit = typePlans.length ? (savedLimits.length === 1 ? savedLimits[0] : null) : Number(typeLimits[pricing.planType]);
-      if (!Number.isSafeInteger(appointmentLimit) || appointmentLimit < 1) throw new Error("Set and save the appointment limit in Plan Type Benefits before editing this type's pricing.");
+      const rawLimit = typePlans.length
+        ? (savedLimits.length === 1 ? savedLimits[0] : null)
+        : Number(typeLimits[pricing.planType] || pricing.dailyAppointmentLimit);
+      const appointmentLimit = rawLimit;
+      if (!Number.isSafeInteger(appointmentLimit) || appointmentLimit < 1) throw new Error("Enter a valid daily appointment limit for " + pricing.planType + " in Plan Type Benefits (or Plan Pricing) before saving.");
       const includesLab = pricing.includesLab === "true";
+      const includesPharmacy = pricing.includesPharmacy === "true";
       const durationMonths = Number(pricing.months);
+      const numericPrice = Number(pricing.price);
+      if (pricing.planType === "Free") {
+        if (!Number.isFinite(numericPrice) || numericPrice !== 0) {
+          throw new Error("Free subscription plans must have a price of 0.00.");
+        }
+      } else if (!Number.isFinite(numericPrice) || numericPrice < 0.01) {
+        throw new Error("Paid subscription plans must have a price of at least 0.01.");
+      }
       const cycle = getBillingCycle(durationMonths);
       const labLabel = includesLab ? "With Lab" : "Without Lab";
-      const pharmacyLabel = pricing.includesPharmacy === "true" ? "With Pharmacy" : "Without Pharmacy";
+      const pharmacyLabel = includesPharmacy ? "With Pharmacy" : "Without Pharmacy";
       const planName = pricing.planType + " - " + labLabel + " - " + pharmacyLabel + " - " + cycle;
-      const plan = { maxBranches: pricing.maxBranches, dailyAppointmentLimit: appointmentLimit, benefits: pricing.benefits, name: planName, planType: pricing.planType, durationMonths, includesLab, includesPharmacy: pricing.includesPharmacy === "true", price: Number(pricing.price), isActive: true };
+      const plan = { maxBranches: pricing.maxBranches, dailyAppointmentLimit: appointmentLimit, benefits: pricing.benefits, name: planName, planType: pricing.planType, durationMonths, includesLab, includesPharmacy, price: Number(numericPrice.toFixed(2)), isActive: true };
       let saved;
       let existingPlan = pricingPlan;
       if (existingPlan?.id) {
@@ -541,13 +562,31 @@ function Subscriptions() {
       <form className="sa-subscription-panel" onSubmit={savePricing} onInvalid={() => toast.error("Enter a valid price, branch limit, and daily appointment limit.")}>
         <h3>Plan Pricing</h3><p>Configure prices and module options here. Appointment limits are managed separately in Plan Type Benefits and apply to every option of that type.</p>
         <div className="sa-subscription-form-grid">
-          <div className="sa-form-field"><label htmlFor="pricing-type">Plan type</label><select id="pricing-type" disabled={savingPlan} value={pricing.planType} onChange={(event) => setPricing({ ...pricing, planType: event.target.value })}>{SUBSCRIPTION_PLAN_TYPES.map((type) => <option key={type} value={type}>{type}</option>)}</select></div>
+          <div className="sa-form-field"><label htmlFor="pricing-type">Plan type</label><select id="pricing-type" disabled={savingPlan} value={pricing.planType} onChange={(event) => { const nextType = event.target.value; setPricing({ ...pricing, planType: nextType, price: nextType === "Free" ? "0" : pricing.price }); }}>{SUBSCRIPTION_PLAN_TYPES.map((type) => <option key={type} value={type}>{type}</option>)}</select></div>
           <div className="sa-form-field"><label htmlFor="pricing-lab">Lab access</label><select id="pricing-lab" disabled={savingPlan} value={pricing.includesLab} onChange={(event) => setPricing({ ...pricing, includesLab: event.target.value })}><option value="false">Without Lab</option><option value="true">With Lab</option></select></div>
           <div className="sa-form-field"><label htmlFor="pricing-pharmacy">Pharmacy access</label><select id="pricing-pharmacy" disabled={savingPlan} value={pricing.includesPharmacy} onChange={(event) => setPricing({ ...pricing, includesPharmacy: event.target.value })}><option value="false">Without Pharmacy</option><option value="true">With Pharmacy</option></select></div>
           <div className="sa-form-field"><label htmlFor="pricing-cycle">Billing cycle</label><select id="pricing-cycle" disabled={savingPlan} value={pricing.months} onChange={(event) => setPricing({ ...pricing, months: event.target.value })}>{BILLING_CYCLES.map((cycle) => <option key={cycle.months} value={cycle.months}>{cycle.label}</option>)}</select></div>
           {[["maxBranches", "Maximum branches"]].map(([key, label]) => <div className="sa-form-field" key={key}><label htmlFor={key}>{label}</label><input id={key} type="number" min="1" step="1" required disabled={savingPlan} value={pricing[key]} onChange={(event) => setPricing({ ...pricing, [key]: event.target.value })} /></div>)}
+          {!plans.some((plan) => plan.planType === pricing.planType) ? (
+            <div className="sa-form-field">
+              <label htmlFor="pricing-appointment-limit">Appointments per day</label>
+              <input
+                id="pricing-appointment-limit"
+                type="number"
+                min="1"
+                step="1"
+                disabled={savingPlan}
+                value={typeLimits[pricing.planType] ?? pricing.dailyAppointmentLimit}
+                onChange={(event) => {
+                  const val = event.target.value;
+                  setPricing({ ...pricing, dailyAppointmentLimit: val });
+                  setTypeLimits((current) => ({ ...current, [pricing.planType]: val }));
+                }}
+              />
+            </div>
+          ) : null}
           <div className="sa-form-field"><label htmlFor="plan-benefits">Plan benefits (one per line)</label><textarea id="plan-benefits" rows={5} disabled={savingPlan} value={pricing.benefits} onChange={(event) => setPricing({ ...pricing, benefits: event.target.value })} /></div>
-          <div className="sa-form-field"><label htmlFor="pricing-amount">Price</label><input id="pricing-amount" disabled={savingPlan} type="number" required min="0" step="0.01" value={pricing.price} onChange={(event) => setPricing({ ...pricing, price: event.target.value })} /></div>
+          <div className="sa-form-field"><label htmlFor="pricing-amount">{pricing.planType === "Free" ? "Price (INR — fixed ₹0 for Free)" : "Price"}</label><input id="pricing-amount" disabled={savingPlan} type="number" required min={pricing.planType === "Free" ? "0" : "0.01"} max={pricing.planType === "Free" ? "0" : undefined} step="0.01" value={pricing.planType === "Free" ? "0" : pricing.price} onChange={(event) => setPricing({ ...pricing, price: pricing.planType === "Free" ? "0" : event.target.value })} /></div>
         </div>
         <div className="sa-subscription-actions"><button className="sa-btn sa-btn-primary" disabled={loading || saving || savingPlan || Boolean(savingType)}>{savingPlan ? "Saving..." : pricingPlan ? "Update Plan" : "Save Plan"}</button></div>
       </form>
@@ -678,7 +717,14 @@ function Subscriptions() {
                     id="edit-plan-type"
                     disabled={editSubmitting}
                     value={editForm.planType}
-                    onChange={(event) => setEditForm({ ...editForm, planType: event.target.value })}
+                    onChange={(event) => {
+                      const nextType = event.target.value;
+                      setEditForm({
+                        ...editForm,
+                        planType: nextType,
+                        price: nextType === "Free" ? "0" : editForm.price,
+                      });
+                    }}
                   >
                     {SUBSCRIPTION_PLAN_TYPES.map((type) => (
                       <option key={type} value={type}>{type}</option>
@@ -727,8 +773,8 @@ function Subscriptions() {
                   <input
                     id="edit-plan-price"
                     type="number"
-                    min="0.01"
-                    max="999999999"
+                    min={editForm.planType === "Free" ? "0" : "0.01"}
+                    max={editForm.planType === "Free" ? "0" : "999999999"}
                     step="0.01"
                     required
                     disabled={editSubmitting}
