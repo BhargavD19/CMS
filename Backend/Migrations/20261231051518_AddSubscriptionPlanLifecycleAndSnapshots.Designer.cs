@@ -6093,7 +6093,7 @@ namespace AuthDemo.Migrations
 
                     b.HasIndex("PlanType", "IncludesCms", "IncludesLab", "IncludesPharmacy", "DurationMonths", "DeletedToken")
                         .IsUnique()
-                        .HasDatabaseName("IX_SubscriptionPlans_PlanType_IncludesCms_IncludesLab_IncludesPharmacy_DurationMonths");
+                        .HasDatabaseName("UX_SubscriptionPlans_PlanConfig_Active");
 
                     b.ToTable("SubscriptionPlans");
                 });

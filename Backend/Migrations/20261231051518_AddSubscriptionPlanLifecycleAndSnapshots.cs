@@ -88,7 +88,7 @@ BEGIN
     FROM INFORMATION_SCHEMA.STATISTICS
     WHERE TABLE_SCHEMA = DATABASE()
       AND TABLE_NAME = 'SubscriptionPlans'
-      AND INDEX_NAME = 'IX_SubscriptionPlans_PlanType_IncludesCms_IncludesLab_IncludesPharmacy_DurationMonths'
+      AND INDEX_NAME = 'UX_SubscriptionPlans_PlanConfig_Active'
       AND COLUMN_NAME = 'DeletedToken';
 
     IF v_count = 0 THEN
@@ -96,13 +96,33 @@ BEGIN
         FROM INFORMATION_SCHEMA.STATISTICS
         WHERE TABLE_SCHEMA = DATABASE()
           AND TABLE_NAME = 'SubscriptionPlans'
-          AND INDEX_NAME = 'IX_SubscriptionPlans_PlanType_IncludesCms_IncludesLab_IncludesPharmacy_DurationMonths';
+          AND INDEX_NAME = 'IX_SubscriptionPlans_PlanType_IncludesCms_IncludesLab_IncludesPh';
 
         IF v_count > 0 THEN
-            DROP INDEX `IX_SubscriptionPlans_PlanType_IncludesCms_IncludesLab_IncludesPharmacy_DurationMonths` ON `SubscriptionPlans`;
+            DROP INDEX `IX_SubscriptionPlans_PlanType_IncludesCms_IncludesLab_IncludesPh` ON `SubscriptionPlans`;
         END IF;
 
-        CREATE UNIQUE INDEX `IX_SubscriptionPlans_PlanType_IncludesCms_IncludesLab_IncludesPharmacy_DurationMonths`
+        SELECT COUNT(*) INTO v_count
+        FROM INFORMATION_SCHEMA.STATISTICS
+        WHERE TABLE_SCHEMA = DATABASE()
+          AND TABLE_NAME = 'SubscriptionPlans'
+          AND INDEX_NAME = 'IX_SubscriptionPlans_IncludesCms_IncludesLab_IncludesPharmacy_Du';
+
+        IF v_count > 0 THEN
+            DROP INDEX `IX_SubscriptionPlans_IncludesCms_IncludesLab_IncludesPharmacy_Du` ON `SubscriptionPlans`;
+        END IF;
+
+        SELECT COUNT(*) INTO v_count
+        FROM INFORMATION_SCHEMA.STATISTICS
+        WHERE TABLE_SCHEMA = DATABASE()
+          AND TABLE_NAME = 'SubscriptionPlans'
+          AND INDEX_NAME = 'UX_SubscriptionPlans_PlanConfig_Active';
+
+        IF v_count > 0 THEN
+            DROP INDEX `UX_SubscriptionPlans_PlanConfig_Active` ON `SubscriptionPlans`;
+        END IF;
+
+        CREATE UNIQUE INDEX `UX_SubscriptionPlans_PlanConfig_Active`
             ON `SubscriptionPlans` (`PlanType`, `IncludesCms`, `IncludesLab`, `IncludesPharmacy`, `DurationMonths`, `DeletedToken`);
     END IF;
 END;");
@@ -207,7 +227,7 @@ END;");
                 .Annotation("MySql:CharSet", "utf8mb4");
 
             migrationBuilder.CreateIndex(
-                name: "IX_SubscriptionPlans_PlanType_IncludesCms_IncludesLab_IncludesPharmacy_DurationMonths",
+                name: "UX_SubscriptionPlans_PlanConfig_Active",
                 table: "SubscriptionPlans",
                 columns: new[] { "PlanType", "IncludesCms", "IncludesLab", "IncludesPharmacy", "DurationMonths", "DeletedToken" },
                 unique: true);
@@ -217,7 +237,7 @@ END;");
         protected override void Down(MigrationBuilder migrationBuilder)
         {
             migrationBuilder.DropIndex(
-                name: "IX_SubscriptionPlans_PlanType_IncludesCms_IncludesLab_IncludesPharmacy_DurationMonths",
+                name: "UX_SubscriptionPlans_PlanConfig_Active",
                 table: "SubscriptionPlans");
 
             migrationBuilder.DropColumn(
