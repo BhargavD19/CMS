@@ -46,6 +46,39 @@ const flow = [
   { step: "08", stage: "Records", title: "Access visit records", desc: "Authorized staff and patients review summaries available to their account." },
 ];
 
+const moduleFooterTargets = {
+  appointments: "/#workflow-appointments",
+  consultation: "/#workflow-consultations",
+  consultations: "/#workflow-consultations",
+  laboratory: "/#workflow-laboratory",
+  lab: "/#workflow-laboratory",
+  pharmacy: "/#workflow-pharmacy",
+  billing: "/#workflow-billing",
+};
+
+const moduleFooterLabels = {
+  appointments: "Appointments",
+  consultation: "Consultations",
+  consultations: "Consultations",
+  laboratory: "Laboratory",
+  lab: "Laboratory",
+  pharmacy: "Pharmacy",
+  billing: "Billing",
+};
+
+const normalizeFooterTopic = (topic) =>
+  String(topic || "").trim().toLowerCase().replace(/[^a-z]+/g, "");
+
+const sanitizePhoneHref = (value) => {
+  const trimmed = String(value || "").trim();
+  const digits = trimmed.replace(/\D/g, "");
+  if (!digits) return "";
+  return trimmed.startsWith("+") ? `+${digits}` : digits;
+};
+
+const isValidEmail = (value) =>
+  /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(value || "").trim());
+
 function getLocalGreeting(date = new Date()) {
   const hour = date.getHours();
   if (hour < 12) return "Good morning";
@@ -71,6 +104,12 @@ function LandingPage() {
   const footerTopicItems = footerHeadingText.includes("|")
     ? footerHeadingText.split("|").map((item) => item.trim()).filter(Boolean)
     : [];
+  const supportEmail = String(branding?.supportEmail || "").trim();
+  const supportPhone = String(branding?.supportPhone || "").trim();
+  const officeAddress = String(branding?.address || "").trim();
+  const phoneHref = sanitizePhoneHref(supportPhone);
+  const emailHref = isValidEmail(supportEmail) ? `mailto:${supportEmail}` : "";
+  const hasContactInfo = Boolean(supportEmail || supportPhone || officeAddress);
 
   return (
     <main className="landing-page">
@@ -177,7 +216,18 @@ function LandingPage() {
       {isHome && <section className="landing-strip-container" id="workflow-section" aria-label="Clinical Workflow Steps">
         <div className="landing-strip">
           {flow.map((item, idx) => (
-            <div className="landing-step" key={item.step}>
+            <div
+              className="landing-step"
+              id={
+                item.step === "02" ? "workflow-appointments"
+                  : item.step === "04" ? "workflow-consultations"
+                    : item.step === "05" ? "workflow-laboratory"
+                      : item.step === "06" ? "workflow-pharmacy"
+                        : item.step === "07" ? "workflow-billing"
+                          : undefined
+              }
+              key={item.step}
+            >
               <div className="landing-step-header">
                 <span className="landing-step-tag">Step {item.step}</span>
                 {idx < flow.length - 1 ? (
@@ -297,41 +347,93 @@ function LandingPage() {
       {/* REFINED SYSTEM FOOTER */}
       <footer className="landing-footer" id="contact-section">
         <div className="landing-footer-inner">
-          <div className="landing-footer-brand">
-            <span className="landing-brand-mark-small">
-              <BrandLogo size={18} />
-            </span>
-            <div>
-              <strong>{branding?.footerBrandName || branding?.appFullName || appName}</strong>
-              {branding?.footerDescription ? (
-                <span className="landing-footer-desc">{branding.footerDescription}</span>
-              ) : null}
-              <small className="landing-footer-copyright">
-                {branding?.copyrightText || `© ${new Date().getFullYear()} ${appName}. All rights reserved.`}
-              </small>
+          <div className="landing-footer-grid">
+            <div className="landing-footer-brand">
+              <span className="landing-brand-mark-small">
+                <BrandLogo size={18} />
+              </span>
+              <div>
+                <strong>{branding?.footerBrandName || branding?.appFullName || appName}</strong>
+                {branding?.footerDescription ? (
+                  <span className="landing-footer-desc">{branding.footerDescription}</span>
+                ) : null}
+              </div>
             </div>
+
+            <nav className="landing-footer-column" aria-label="Explore modules">
+              <h2>Explore Modules</h2>
+              {footerTopicItems.length > 0 ? (
+                <ul className="landing-footer-list">
+                  {footerTopicItems.map((topic) => {
+                    const normalizedTopic = normalizeFooterTopic(topic);
+                    const target = moduleFooterTargets[normalizedTopic] || "/modules";
+                    const label = moduleFooterLabels[normalizedTopic] || topic;
+                    return (
+                      <li key={topic}>
+                        <a href={target}>{label}</a>
+                      </li>
+                    );
+                  })}
+                </ul>
+              ) : (
+                <a className="landing-footer-single-link" href="/modules">{footerHeadingText}</a>
+              )}
+            </nav>
+
+            <nav className="landing-footer-column" aria-label="Portal access">
+              <h2>Portal Access</h2>
+              <ul className="landing-footer-list">
+                <li><Link to="/login">Staff Portal</Link></li>
+                <li><Link to="/login/patient">Patient Access</Link></li>
+                <li><Link to="/register/clinic-owner">Register</Link></li>
+                <li><Link to="/plans">View Plans</Link></li>
+              </ul>
+            </nav>
+
+            {hasContactInfo ? (
+              <section className="landing-footer-column landing-footer-contact" aria-labelledby="footer-contact-heading">
+                <h2 id="footer-contact-heading">Contact Us</h2>
+                <div className="landing-footer-contact-list">
+                  {supportEmail ? (
+                    <div>
+                      <span>Support Email</span>
+                      {emailHref ? (
+                        <a href={emailHref}>{supportEmail}</a>
+                      ) : (
+                        <span>{supportEmail}</span>
+                      )}
+                    </div>
+                  ) : null}
+                  {supportPhone ? (
+                    <div>
+                      <span>Support Phone</span>
+                      {phoneHref ? (
+                        <a href={`tel:${phoneHref}`}>{supportPhone}</a>
+                      ) : (
+                        <span>{supportPhone}</span>
+                      )}
+                    </div>
+                  ) : null}
+                  {officeAddress ? (
+                    <div>
+                      <span>Office Address</span>
+                      <address>{officeAddress}</address>
+                    </div>
+                  ) : null}
+                </div>
+              </section>
+            ) : null}
           </div>
 
-          <nav className="landing-footer-meta" aria-label="Clinical modules overview">
-            {footerTopicItems.length > 0 ? (
-              <ul className="landing-footer-topic-list">
-                {footerTopicItems.map((topic) => (
-                  <li key={topic}>
-                    <Link to="/modules">{topic}</Link>
-                  </li>
-                ))}
-              </ul>
-            ) : (
-              <span>{footerHeadingText}</span>
-            )}
-          </nav>
-
-          <nav className="landing-footer-links" aria-label="Footer navigation">
-            <Link to="/login">Staff Portal</Link>
-            <Link to="/login/patient">Patient Access</Link>
-            <Link to="/terms-and-conditions">Terms &amp; Conditions</Link>
-            <Link to="/privacy-policy">Privacy Policy</Link>
-          </nav>
+          <div className="landing-footer-bottom">
+            <small>
+              {branding?.copyrightText || `© ${new Date().getFullYear()} ${appName}. All rights reserved.`}
+            </small>
+            <nav aria-label="Legal links">
+              <Link to="/terms-and-conditions">Terms &amp; Conditions</Link>
+              <Link to="/privacy-policy">Privacy Policy</Link>
+            </nav>
+          </div>
         </div>
       </footer>
     </main>

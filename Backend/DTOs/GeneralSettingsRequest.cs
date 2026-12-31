@@ -7,4 +7,7 @@ public class GeneralSettingsRequest
     public string? Currency { get; set; }
     public string? Status { get; set; }
     public string? ConfigurationNotes { get; set; }
+    public string? SupportEmail { get; set; }
+    public string? SupportPhone { get; set; }
+    public string? Address { get; set; }
 }
