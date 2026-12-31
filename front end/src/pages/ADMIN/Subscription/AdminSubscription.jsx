@@ -210,7 +210,9 @@ export default function AdminSubscription() {
     ]);
     const failures = [];
     if (plansResult.status === "fulfilled") {
-      const activePlans = plansResult.value.filter((plan) => plan.isActive);
+      const activePlans = plansResult.value.filter(
+        (plan) => plan.isActive && !plan.isFree && Number(plan.price) > 0
+      );
       setPlans(activePlans);
       setRenewalPlanId((current) =>
         activePlans.some((plan) => String(plan.id) === String(current))
@@ -273,6 +275,7 @@ export default function AdminSubscription() {
     return () => { active = false; };
   }, [subscription, purchaseHistory]);
   const getSelectablePlans = () => {
+    const paidPlans = plans.filter((plan) => !plan.isFree && Number(plan.price) > 0);
     const currentPlanId =
       subscription?.subscriptionPlanId ||
       subscription?.planId ||
@@ -281,15 +284,15 @@ export default function AdminSubscription() {
     const isCurrentActive = currentStatus === "active";
 
     if (purchaseType === "upgrade") {
-      const upgraded = plans.filter(
+      const upgraded = paidPlans.filter(
         (plan) => !currentPlanId || String(plan.id) !== String(currentPlanId)
       );
-      return upgraded.length ? upgraded : plans;
+      return upgraded.length ? upgraded : paidPlans;
     }
 
-    // Expired subscribers can renew into any active plan (e.g., higher MaxBranches).
+    // Expired subscribers can renew into any active paid plan (e.g., higher MaxBranches).
     if (!subscription || !isCurrentActive) {
-      return [...plans].sort((a, b) => {
+      return [...paidPlans].sort((a, b) => {
         const aCurrent = currentPlanId && String(a.id) === String(currentPlanId) ? 0 : 1;
         const bCurrent = currentPlanId && String(b.id) === String(currentPlanId) ? 0 : 1;
         if (aCurrent !== bCurrent) return aCurrent - bCurrent;
@@ -298,9 +301,9 @@ export default function AdminSubscription() {
     }
 
     const samePlan = currentPlanId
-      ? plans.filter((plan) => String(plan.id) === String(currentPlanId))
+      ? paidPlans.filter((plan) => String(plan.id) === String(currentPlanId))
       : [];
-    return samePlan.length ? samePlan : plans;
+    return samePlan.length ? samePlan : paidPlans;
   };
 
   useEffect(() => {
@@ -705,6 +708,11 @@ export default function AdminSubscription() {
   );
   const canSubmitCheckout = (Boolean(pendingPurchase) && !hasPaidServerPendingPurchase) ||
     (purchaseType === "upgrade" ? canUpgradeAction : canRenewAction);
+  useEffect(() => {
+    if (!pendingPurchase && !canRenewAction && canUpgradeAction && purchaseType === "renewal") {
+      setPurchaseType("upgrade");
+    }
+  }, [pendingPurchase, canRenewAction, canUpgradeAction, purchaseType]);
   const details = subscription ? [
     ["Plan", subscription.planName],
     ["Plan ID", subscription.subscriptionPlanId],

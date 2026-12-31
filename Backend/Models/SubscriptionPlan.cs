@@ -22,7 +22,7 @@ public class SubscriptionPlan : IValidatableObject
     public string Name { get; set; } = string.Empty;
 
     // Supported plan categories:
-    // Basic, Super and Premium.
+    // Free, Basic, Super and Premium.
 
     [Required]
     [MaxLength(20)]
@@ -54,7 +54,7 @@ public class SubscriptionPlan : IValidatableObject
     // Price for the selected plan, modules and duration.
     // Checkout must snapshot price and entitlements.
 
-    [Range(typeof(decimal), "0.01", "999999999")]
+    [Range(typeof(decimal), "0.00", "999999999")]
     public decimal Price { get; set; }
 
     // ============================================
@@ -155,10 +155,16 @@ public class SubscriptionPlan : IValidatableObject
         DurationMonths is 1 or 3 or 6 or 12;
 
     [NotMapped]
+    public bool IsFreePlan =>
+        string.Equals(NormalizePlanType(PlanType), "Free", StringComparison.OrdinalIgnoreCase);
+
+    [NotMapped]
     public bool HasValidPrice =>
-        Price >= 0.01m &&
-        Price <= 999999999m &&
-        decimal.Round(Price, 2) == Price;
+        IsFreePlan
+            ? Price == 0m
+            : Price >= 0.01m &&
+              Price <= 999999999m &&
+              decimal.Round(Price, 2) == Price;
 
     [NotMapped]
     public bool HasValidEntitlements =>
@@ -188,9 +194,10 @@ public class SubscriptionPlan : IValidatableObject
     {
         return planType?.Trim().ToUpperInvariant() switch
         {
-            "BASIC" => 1,
-            "SUPER" => 2,
-            "PREMIUM" => 3,
+            "FREE" => 1,
+            "BASIC" => 2,
+            "SUPER" => 3,
+            "PREMIUM" => 4,
             _ => 0
         };
     }
@@ -200,9 +207,10 @@ public class SubscriptionPlan : IValidatableObject
     {
         return GetTierLevel(planType) switch
         {
-            1 => "Basic",
-            2 => "Super",
-            3 => "Premium",
+            1 => "Free",
+            2 => "Basic",
+            3 => "Super",
+            4 => "Premium",
             _ => null
         };
     }
@@ -233,6 +241,8 @@ public class SubscriptionPlan : IValidatableObject
         }
 
         if (!IsAvailableForPurchase ||
+            IsFreePlan ||
+            Price <= 0m ||
             existingSubscription == null)
         {
             return false;
@@ -311,6 +321,8 @@ public class SubscriptionPlan : IValidatableObject
         }
 
         if (!IsAvailableForPurchase ||
+            IsFreePlan ||
+            Price <= 0m ||
             currentSubscription == null)
         {
             return false;
@@ -423,7 +435,7 @@ public class SubscriptionPlan : IValidatableObject
         if (!HasValidPlanType)
         {
             yield return new ValidationResult(
-                "Plan type must be Basic, Super, or Premium.",
+                "Plan type must be Free, Basic, Super, or Premium.",
                 new[] { nameof(PlanType) });
         }
 
@@ -441,7 +453,13 @@ public class SubscriptionPlan : IValidatableObject
                 new[] { nameof(IncludesCms) });
         }
 
-        if (!HasValidPrice)
+        if (IsFreePlan && Price != 0m)
+        {
+            yield return new ValidationResult(
+                "Free subscription plans must have a price of 0.00.",
+                new[] { nameof(Price) });
+        }
+        else if (!IsFreePlan && !HasValidPrice)
         {
             yield return new ValidationResult(
                 "Price must be between 0.01 and 999999999, with a maximum of two decimal places.",

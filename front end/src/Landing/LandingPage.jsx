@@ -6,7 +6,6 @@ import {
   Building2,
   CalendarCheck,
   CheckCircle2,
-  ChevronRight,
   CreditCard,
   FileText,
   FlaskConical,
@@ -21,6 +20,7 @@ import {
 import cleanVideo from "../assests/clean_video.mp4";
 import { useAppBranding } from "../config/appBranding";
 import BrandLogo from "../components/BrandLogo";
+import PublicNavbar from "../components/PublicNavbar";
 import "./LandingPage.css";
 
 // Public overview content only; clinic records remain inside authenticated portals.
@@ -113,58 +113,30 @@ function LandingPage() {
 
   return (
     <main className="landing-page">
+      <PublicNavbar />
       {/* HERO SECTION WITH VIDEO BACKGROUND */}
-      <section className={`landing-hero${isHome ? "" : " landing-hero-nav-only"}`}>
-        {isHome && <div className="landing-video-container">
-          <video
-            ref={videoRef}
-            className={`landing-hero-video ${isVideoLoaded ? "loaded" : ""}`}
-            autoPlay
-            loop
-            muted
-            playsInline
-            preload="auto"
-            onLoadedData={() => setIsVideoLoaded(true)}
-          >
-            <source src={cleanVideo} type="video/mp4" />
-          </video>
-          <div className="landing-hero-overlay" />
-          <div className="landing-hero-ambient-glow" />
-          <div className="landing-hero-grid-mesh" />
-        </div>}
-
-        {/* NAVIGATION BAR */}
-        <header className="landing-nav" aria-label="Primary Navigation">
-          <Link className="landing-brand" to="/">
-            <span className="landing-brand-mark">
-              <BrandLogo size={24} strokeWidth={2.5} />
-            </span>
-            <span className="landing-brand-text">
-              <strong>{branding?.headerBrandName || appName}</strong>
-              {branding?.headerTagline ? (
-                <small style={{ display: "block", fontSize: 11, fontWeight: 500, color: "rgba(255,255,255,0.78)" }}>
-                  {branding.headerTagline}
-                </small>
-              ) : null}
-            </span>
-          </Link>
-
-          <div className="landing-nav-center">
-            <nav className="landing-primary-links" aria-label="Main navigation">
-              <Link to="/" className={isHome ? "is-active" : undefined}>Home</Link><Link to="/features" className={pathname === "/features" ? "is-active" : undefined}>Features</Link><Link to="/modules" className={pathname === "/modules" ? "is-active" : undefined}>Modules</Link><Link to="/reports" className={pathname === "/reports" ? "is-active" : undefined}>Reports</Link><Link to="/contact" className={pathname === "/contact" ? "is-active" : undefined}>Contact</Link>
-            </nav>
+      {isHome ? (
+        <section className="landing-hero">
+          <div className="landing-video-container">
+            <video
+              ref={videoRef}
+              className={`landing-hero-video ${isVideoLoaded ? "loaded" : ""}`}
+              autoPlay
+              loop
+              muted
+              playsInline
+              preload="auto"
+              onLoadedData={() => setIsVideoLoaded(true)}
+            >
+              <source src={cleanVideo} type="video/mp4" />
+            </video>
+            <div className="landing-hero-overlay" />
+            <div className="landing-hero-ambient-glow" />
+            <div className="landing-hero-grid-mesh" />
           </div>
 
-          <div className="landing-nav-actions">
-            <Link to="/register/clinic-owner" className="landing-nav-link">
-              Register
-            </Link>
-            <div className="landing-staff-actions"><Link to="/login" className="landing-nav-button"><span>Staff Login</span><ChevronRight size={16} /></Link><Link to="/plans" className="landing-nav-subscribe">View Plans & Subscribe</Link></div>
-          </div>
-        </header>
-
-        {/* HERO CONTENT */}
-        {isHome && <div className="landing-hero-layout" id="top">
+          {/* HERO CONTENT */}
+          <div className="landing-hero-layout" id="top">
           <div className="landing-hero-content">
             {branding?.heroBadgeText ? (
               <div className="landing-hero-kicker"><span className="landing-status-dot" />{branding.heroBadgeText}</div>
@@ -207,9 +179,9 @@ function LandingPage() {
             </div>
             <div className="landing-dashboard-phone"><strong><BrandLogo size={14} /> {branding?.dashboardPreviewBrandName || appName}</strong><b>Today's Queue</b><span>Appointments</span><span>Patient records</span><span>Billing</span></div>
           </div>
-        </div>}
-
-      </section>
+        </div>
+        </section>
+      ) : null}
 
 
       {/* CLINICAL WORKFLOW STEPPER STRIP */}

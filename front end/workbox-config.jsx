@@ -8,6 +8,10 @@ module.exports = {
   skipWaiting: true,
   runtimeCaching: [
     {
+      urlPattern: /\/api\/(?:subscriptions|cms\/subscription-payments)\//,
+      handler: 'NetworkOnly',
+    },
+    {
       urlPattern: /\/api\//,
       handler: 'NetworkFirst',
       options: {
