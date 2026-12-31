@@ -196,6 +196,10 @@ function App() {
 
         {/* DEFAULT */}
         <Route path="/" element={<LandingPage />} />
+        <Route path="/features" element={<LandingPage />} />
+        <Route path="/modules" element={<LandingPage />} />
+        <Route path="/reports" element={<LandingPage />} />
+        <Route path="/contact" element={<LandingPage />} />
         <Route path="/plans" element={<PlansPage />} />
         <Route path="/subscribe/:planId" element={<SubscriptionCheckoutPage />} />
         <Route path="/register/clinic-owner" element={<ClinicOwnerRegistrationPage />} />
