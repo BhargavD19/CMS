@@ -2294,6 +2294,26 @@ export const saveAdmin = async (admin, id) => {
   return result;
 };
 
+export const updateAdminStatus = async (id, status) => {
+  const normalizedStatus = normalizeStatus(status);
+  const result = await superAdminRequest(
+    `${SUPER_ADMIN_API.admins}/${id}/status?status=${encodeURIComponent(normalizedStatus)}`,
+    {
+      method: "PATCH",
+      body: {
+        status: normalizedStatus,
+        isActive: normalizedStatus === "Active",
+      },
+    }
+  );
+  recordSuperAdminActivity(
+    "Updated admin status",
+    "Admins",
+    `Admin ID ${id} marked ${normalizedStatus}`
+  );
+  return result;
+};
+
 const getEntityId = (item = {}) =>
   pick(item, ["id", "doctorId", "receptionistId", "userId", "_id"], "");
 

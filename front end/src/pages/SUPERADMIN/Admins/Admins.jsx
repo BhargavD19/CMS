@@ -11,6 +11,7 @@ import {
   fetchClinics,
   saveAdmin,
   syncAdminStaffClinic,
+  updateAdminStatus,
   updateUserStatus,
 } from "../superAdminApi";
 import { useToast } from "../../../components/ToastProvider";
@@ -166,6 +167,7 @@ function Admins() {
   const [editingAdminId, setEditingAdminId] = useState("");
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [updatingAdminId, setUpdatingAdminId] = useState(null);
   const [error, setError] = useState("");
   const [fieldErrors, setFieldErrors] = useState({});
   const [currentPage, setCurrentPage] = useState(1);
@@ -474,22 +476,20 @@ function Admins() {
   };
 
   const toggleAdminStatus = async (admin) => {
+    if (!admin?.id || String(updatingAdminId) === String(admin.id)) {
+      return;
+    }
+
     const currentStatus = String(admin.status || "").trim().toLowerCase();
     const nextStatus = currentStatus === "active" ? "Inactive" : "Active";
+    setUpdatingAdminId(admin.id);
     setError("");
 
     try {
       if (admin.source === "users") {
         await updateUserStatus(admin.id, nextStatus);
       } else {
-        await saveAdmin({
-          ...admin,
-          status: nextStatus,
-          Status: nextStatus,
-          isActive: nextStatus === "Active",
-          IsActive: nextStatus === "Active",
-          active: nextStatus === "Active",
-        }, admin.id);
+        await updateAdminStatus(admin.id, nextStatus);
       }
 
       setAdmins((currentAdmins) =>
@@ -499,15 +499,22 @@ function Admins() {
             : item
         )
       );
-      if (selectedAdmin?.id === admin.id) {
+      if (String(selectedAdmin?.id) === String(admin.id)) {
         setSelectedAdmin((current) =>
           current ? { ...current, status: nextStatus } : current
         );
       }
+      if (nextStatus === "Inactive" && String(editingAdminId) === String(admin.id)) {
+        closeForm();
+      }
+      toast.success(`Admin ${nextStatus === "Active" ? "activated" : "deactivated"} successfully`);
       await loadAdmins();
     } catch (requestError) {
-      setError(requestError.message || "Unable to update admin status.");
-      toast.error(requestError.message || "Unable to update admin status.");
+      const message = requestError.message || "Unable to update admin status.";
+      setError(message);
+      toast.error(message);
+    } finally {
+      setUpdatingAdminId(null);
     }
   };
 
@@ -602,7 +609,8 @@ function Admins() {
             canStatus={true}
             canDelete={false}
             statusChecked={isActive}
-            statusTitle={admin.status === "Active" ? "Deactivate admin" : "Activate admin"}
+            statusDisabled={String(updatingAdminId) === String(admin.id)}
+            statusTitle={isActive ? "Deactivate admin" : "Activate admin"}
             onView={() => setSelectedAdmin(admin)}
             onEdit={() => openEditForm(admin)}
             onStatus={() => toggleAdminStatus(admin)}
@@ -778,12 +786,18 @@ function Admins() {
         </div>
       ) : null}
 
+      {!showForm && admins.length > 0 && error ? (
+        <div className="sa-state sa-state--error" role="alert" style={{ marginBottom: 12 }}>
+          {error}
+        </div>
+      ) : null}
+
       <DataTable
         className="sa-table--admins"
         columns={columns}
         rows={pagedRows}
         loading={loading}
-        error={!showForm ? error : ""}
+        error={!showForm && admins.length === 0 ? error : ""}
         rowIndexOffset={(currentPage - 1) * pageSize}
         emptyMessage="No admins match your filters."
         preserveColumnFractions

@@ -1,9 +1,11 @@
+using System.Security.Claims;
 using AuthDemo.Data;
 using AuthDemo.DTOs;
 using AuthDemo.Helpers;
 using AuthDemo.Models;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.ModelBinding;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 
@@ -386,13 +388,21 @@ public class AdminManagementController : ControllerBase
         });
     }
 
+    public sealed class UpdateAdminStatusDto
+    {
+        public string? Status { get; set; }
+        public bool? IsActive { get; set; }
+    }
+
     // =====================================================
     // UPDATE ADMIN STATUS
     // =====================================================
     [HttpPatch("{id:int}/status")]
+    [HttpPut("{id:int}/status")]
     public async Task<IActionResult> UpdateStatus(
         int id,
-        [FromQuery] string status)
+        [FromQuery] string? status = null,
+        [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] UpdateAdminStatusDto? dto = null)
     {
         var admin = await _context.Users
             .FirstOrDefaultAsync(x =>
@@ -407,14 +417,34 @@ public class AdminManagementController : ControllerBase
             });
         }
 
-        if (!string.Equals(
-                status,
-                "Active",
-                StringComparison.OrdinalIgnoreCase) &&
-            !string.Equals(
-                status,
-                "Inactive",
-                StringComparison.OrdinalIgnoreCase))
+        var rawStatus = !string.IsNullOrWhiteSpace(status) ? status : dto?.Status;
+        bool? targetIsActive = null;
+
+        if (!string.IsNullOrWhiteSpace(rawStatus))
+        {
+            var normalizedStatus = rawStatus.Trim();
+            if (string.Equals(normalizedStatus, "Active", StringComparison.OrdinalIgnoreCase))
+            {
+                targetIsActive = true;
+            }
+            else if (string.Equals(normalizedStatus, "Inactive", StringComparison.OrdinalIgnoreCase))
+            {
+                targetIsActive = false;
+            }
+            else
+            {
+                return BadRequest(new
+                {
+                    message = "Status must be Active or Inactive"
+                });
+            }
+        }
+        else if (dto?.IsActive.HasValue == true)
+        {
+            targetIsActive = dto.IsActive.Value;
+        }
+
+        if (!targetIsActive.HasValue)
         {
             return BadRequest(new
             {
@@ -422,18 +452,48 @@ public class AdminManagementController : ControllerBase
             });
         }
 
-        admin.IsActive =
-            string.Equals(
-                status,
-                "Active",
-                StringComparison.OrdinalIgnoreCase);
+        var utcNow = DateTime.UtcNow;
+        var previousIsActive = admin.IsActive;
+        admin.IsActive = targetIsActive.Value;
+
+        var actorUserIdRaw = User?.FindFirstValue(ClaimTypes.NameIdentifier)
+            ?? User?.FindFirst("sub")?.Value
+            ?? User?.FindFirst("UserId")?.Value;
+        var actorUserId = int.TryParse(actorUserIdRaw, out var parsedActorId) && parsedActorId > 0
+            ? parsedActorId
+            : 0;
+        var actorName = User?.Identity?.Name
+            ?? User?.FindFirstValue(ClaimTypes.Email)
+            ?? User?.FindFirst("email")?.Value
+            ?? "SuperAdmin";
+
+        if (previousIsActive != admin.IsActive)
+        {
+            _context.AuditLogs.Add(new AuditLog
+            {
+                UserId = actorUserId,
+                UserName = actorName,
+                Role = "SuperAdmin",
+                ClinicId = admin.HospitalId,
+                Action = admin.IsActive ? "Activate Admin" : "Deactivate Admin",
+                SystemAction = $"Updated Admin #{admin.Id} ({admin.Email}) status to {(admin.IsActive ? "Active" : "Inactive")}.",
+                IpAddress = HttpContext?.Connection?.RemoteIpAddress?.ToString(),
+                Browser = Request?.Headers.UserAgent.FirstOrDefault(),
+                IsLoginActivity = false,
+                Timestamp = utcNow,
+                LoginTime = utcNow
+            });
+        }
 
         await _context.SaveChangesAsync();
 
+        var canonicalStatus = admin.IsActive ? "Active" : "Inactive";
         return Ok(new
         {
-            message =
-                $"Admin {(admin.IsActive ? "active" : "inactive")} successfully"
+            message = $"Admin {(admin.IsActive ? "activated" : "deactivated")} successfully",
+            id = admin.Id,
+            isActive = admin.IsActive,
+            status = canonicalStatus
         });
     }
 }
