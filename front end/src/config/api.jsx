@@ -177,6 +177,7 @@ export const API_ENDPOINTS = {
   pharmacists: {
     create: "pharmacists",
     list: "pharmacists",
+    byId: "pharmacists/{id}",
   },
   pharmacy: {
     medicinesImport: "pharmacy/medicines/import",

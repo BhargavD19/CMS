@@ -363,6 +363,11 @@ function ReceptionMedicalHistory({
       return;
     }
 
+    if (modal === "edit" && !form.id) {
+      setMessage("Medical history ID is missing; this record cannot be updated.");
+      return;
+    }
+
     const body = buildHistoryPayload({
       patientId,
       allergies: form.allergies.trim(),
@@ -372,8 +377,8 @@ function ReceptionMedicalHistory({
     }, receptionistScope);
 
     try {
-      await apiRequest("MedicalHistory", {
-        method: "POST",
+      await apiRequest(modal === "edit" ? `MedicalHistory/${form.id}` : "MedicalHistory", {
+        method: modal === "edit" ? "PUT" : "POST",
         body: JSON.stringify(body),
       });
 
@@ -393,9 +398,9 @@ function ReceptionMedicalHistory({
       return;
     }
 
-    const historyId = getHistoryId(record) || getPatientId(record);
+    const historyId = getHistoryId(record);
     if (!historyId) {
-      setMessage("Patient ID is missing.");
+      setMessage("Medical history ID is missing; this record cannot be deleted.");
       return;
     }
 

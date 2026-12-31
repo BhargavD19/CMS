@@ -5,6 +5,7 @@ using Microsoft.EntityFrameworkCore;
 using AuthDemo.Data;
 using AuthDemo.DTOs;
 using AuthDemo.Models;
+using System.Security.Claims;
 
 namespace AuthDemo.Controllers;
 
@@ -602,12 +603,12 @@ public class MedicalHistoryController : ControllerBase
     // =====================================================
     // DELETE MEDICAL HISTORY
     //
-    // ADMIN ONLY
+    // Admin and nurses with delete permission (own branch only).
     //
     // DELETE /api/MedicalHistory/{id}
     // =====================================================
 
-    [Authorize(Roles = "Admin")]
+    [Authorize(Roles = "Admin,Nurse")]
     [HttpDelete("{id:int}")]
     public async Task<IActionResult> Delete(
         int id)
@@ -646,6 +647,26 @@ public class MedicalHistoryController : ControllerBase
                 message =
                     "Medical history not found."
             });
+        }
+
+        if (IsNurse())
+        {
+            var scopeError = ValidateNurseScope();
+            if (scopeError != null) return scopeError;
+
+            if (!int.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out var userId))
+                return Forbid();
+
+            var account = await _context.Users.AsNoTracking().FirstOrDefaultAsync(u =>
+                u.Id == userId && u.HospitalId == hospitalId && u.IsActive &&
+                u.Role == "Nurse" && u.BranchId == GetBranchId());
+            if (account == null) return Forbid();
+
+            var permission = await _context.UserPermissions.AsNoTracking().FirstOrDefaultAsync(p =>
+                p.UserId == userId && p.HospitalId == hospitalId && p.Module == "Medical History");
+            if (permission != null && !permission.CanDelete) return Forbid();
+
+            if (!await NurseCanAccessPatient(history.PatientId)) return Forbid();
         }
 
         _context.MedicalHistories
