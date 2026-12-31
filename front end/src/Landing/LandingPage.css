@@ -23,6 +23,12 @@
   overflow-x: hidden;
 }
 
+.landing-page > .landing-hero.landing-hero-nav-only {
+  min-height: 0;
+  height: auto;
+  overflow: visible;
+}
+
 .clinic-owner-registration-page { min-height: 100vh; min-height: 100dvh; display: flex; flex-direction: column; overflow-x: hidden; overflow-y: auto; }
 .clinic-owner-registration-page > .landing-nav { flex: 0 0 auto; }
 .clinic-owner-registration-content { width: min(680px, calc(100% - 40px)); margin: auto; padding: 18px 0; }
