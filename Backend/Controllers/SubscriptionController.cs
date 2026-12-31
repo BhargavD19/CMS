@@ -905,8 +905,11 @@ public class SubscriptionController : ControllerBase
         if (baseException is MySqlConnector.MySqlException mysqlException && mysqlException.Number == 1062)
         {
             return mysqlException.Message.Contains(
-                "IX_SubscriptionPlans_PlanType_IncludesCms_IncludesLab_IncludesPh",
-                StringComparison.OrdinalIgnoreCase);
+                    "UX_SubscriptionPlans_PlanConfig_Active",
+                    StringComparison.OrdinalIgnoreCase)
+                || mysqlException.Message.Contains(
+                    "IX_SubscriptionPlans_PlanType_IncludesCms_IncludesLab_IncludesPh",
+                    StringComparison.OrdinalIgnoreCase);
         }
 
         return baseException.Message.Contains(

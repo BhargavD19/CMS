@@ -1123,6 +1123,10 @@ public static class MySqlSchemaSync
                     var addClauses = string.Join(", ", batch.Select(b => $"ADD COLUMN `{b.Column}` {b.Definition}"));
                     var alterSql = $"ALTER TABLE `{group.Key}` {addClauses}";
                     await ExecuteNonQueryAsync(connection, alterSql, cancellationToken);
+                    foreach (var added in batch)
+                    {
+                        existingColumns.Add((added.Table, added.Column));
+                    }
                     appliedChanges += batch.Count;
                 }
             }
@@ -1216,48 +1220,103 @@ public static class MySqlSchemaSync
             return 0;
         }
 
-        const string indexName = "IX_SubscriptionPlans_PlanType_IncludesCms_IncludesLab_IncludesPharmacy_DurationMonths";
-        var indexColumns = new List<string>();
+        const string targetIndexName = "UX_SubscriptionPlans_PlanConfig_Active";
+        var uniqueIndexes = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+
         using (var cmd = connection.CreateCommand())
         {
             cmd.CommandText = @"
-SELECT COLUMN_NAME
+SELECT INDEX_NAME, COLUMN_NAME
 FROM INFORMATION_SCHEMA.STATISTICS
 WHERE TABLE_SCHEMA = DATABASE()
   AND TABLE_NAME = 'SubscriptionPlans'
-  AND INDEX_NAME = @indexName
-ORDER BY SEQ_IN_INDEX;";
-            var param = cmd.CreateParameter();
-            param.ParameterName = "@indexName";
-            param.Value = indexName;
-            cmd.Parameters.Add(param);
+  AND NON_UNIQUE = 0
+  AND INDEX_NAME <> 'PRIMARY'
+ORDER BY INDEX_NAME, SEQ_IN_INDEX;";
 
             using var reader = await cmd.ExecuteReaderAsync(ct);
             while (await reader.ReadAsync(ct))
             {
-                indexColumns.Add(reader.GetString(0));
+                var idxName = reader.GetString(0);
+                var colName = reader.GetString(1);
+                if (!uniqueIndexes.TryGetValue(idxName, out var cols))
+                {
+                    cols = new List<string>();
+                    uniqueIndexes[idxName] = cols;
+                }
+
+                cols.Add(colName);
             }
         }
 
-        if (indexColumns.Contains("DeletedToken", StringComparer.OrdinalIgnoreCase))
+        var expectedColumns = new[]
         {
-            return 0;
+            "PlanType",
+            "IncludesCms",
+            "IncludesLab",
+            "IncludesPharmacy",
+            "DurationMonths",
+            "DeletedToken"
+        };
+
+        if (uniqueIndexes.TryGetValue(targetIndexName, out var targetCols) &&
+            targetCols.SequenceEqual(expectedColumns, StringComparer.OrdinalIgnoreCase))
+        {
+            var legacyRemoved = 0;
+            foreach (var kvp in uniqueIndexes)
+            {
+                if (!string.Equals(kvp.Key, targetIndexName, StringComparison.OrdinalIgnoreCase) &&
+                    IsLegacySubscriptionPlanConfigIndex(kvp.Value))
+                {
+                    await ExecuteNonQueryAsync(
+                        connection,
+                        $"DROP INDEX `{EscapeMySqlIdentifier(kvp.Key)}` ON `SubscriptionPlans`",
+                        ct);
+                    legacyRemoved++;
+                }
+            }
+
+            return legacyRemoved;
         }
 
-        if (indexColumns.Count > 0)
+        var changes = 0;
+        foreach (var kvp in uniqueIndexes)
         {
-            await ExecuteNonQueryAsync(
-                connection,
-                $"DROP INDEX `{indexName}` ON `SubscriptionPlans`",
-                ct);
+            if (string.Equals(kvp.Key, targetIndexName, StringComparison.OrdinalIgnoreCase) ||
+                IsLegacySubscriptionPlanConfigIndex(kvp.Value))
+            {
+                await ExecuteNonQueryAsync(
+                    connection,
+                    $"DROP INDEX `{EscapeMySqlIdentifier(kvp.Key)}` ON `SubscriptionPlans`",
+                    ct);
+                changes++;
+            }
         }
 
         await ExecuteNonQueryAsync(
             connection,
-            $"CREATE UNIQUE INDEX `{indexName}` ON `SubscriptionPlans` (`PlanType`, `IncludesCms`, `IncludesLab`, `IncludesPharmacy`, `DurationMonths`, `DeletedToken`)",
+            $"CREATE UNIQUE INDEX `{targetIndexName}` ON `SubscriptionPlans` (`PlanType`, `IncludesCms`, `IncludesLab`, `IncludesPharmacy`, `DurationMonths`, `DeletedToken`)",
             ct);
-        return 1;
+        return changes + 1;
     }
+
+    private static bool IsLegacySubscriptionPlanConfigIndex(IReadOnlyCollection<string> columns)
+    {
+        return columns.Contains("DurationMonths", StringComparer.OrdinalIgnoreCase)
+            && columns.Contains("IncludesCms", StringComparer.OrdinalIgnoreCase)
+            && columns.Contains("IncludesLab", StringComparer.OrdinalIgnoreCase)
+            && columns.Contains("IncludesPharmacy", StringComparer.OrdinalIgnoreCase)
+            && columns.All(col =>
+                string.Equals(col, "PlanType", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(col, "IncludesCms", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(col, "IncludesLab", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(col, "IncludesPharmacy", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(col, "DurationMonths", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(col, "DeletedToken", StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static string EscapeMySqlIdentifier(string identifier) =>
+        identifier.Replace("`", "``", StringComparison.Ordinal);
 
     private static async Task<int> EnsureNullableColumnsAsync(
         DbConnection connection,

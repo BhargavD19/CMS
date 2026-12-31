@@ -387,9 +387,9 @@ public class AppDbContext
                 x.DeletedToken
             })
             .IsUnique()
-            // Match the index already created by AddSubscriptionPlanType migration,
+            // Short <= 64-char index name required by MySQL identifier limits,
             // scoped via DeletedToken so soft-deleted plans do not block new plan creation.
-            .HasDatabaseName("IX_SubscriptionPlans_PlanType_IncludesCms_IncludesLab_IncludesPharmacy_DurationMonths");
+            .HasDatabaseName("UX_SubscriptionPlans_PlanConfig_Active");
         });
 
         modelBuilder.Entity<SubscriptionPurchase>(entity =>

@@ -38,6 +38,14 @@ public sealed class MySqlSchemaSyncTests
         public List<string> MismatchedTableCollations { get; } = new();
         public List<(string Table, string Column, string ColumnType, string IsNullable, string? ColumnDefault, string DataType)> MismatchedColumns { get; } = new();
         public HashSet<string> RecordedMigrations { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public List<(string IndexName, string ColumnName)> SubscriptionPlanUniqueIndexColumns { get; } = new()
+        {
+            ("IX_SubscriptionPlans_PlanType_IncludesCms_IncludesLab_IncludesPh", "PlanType"),
+            ("IX_SubscriptionPlans_PlanType_IncludesCms_IncludesLab_IncludesPh", "IncludesCms"),
+            ("IX_SubscriptionPlans_PlanType_IncludesCms_IncludesLab_IncludesPh", "IncludesLab"),
+            ("IX_SubscriptionPlans_PlanType_IncludesCms_IncludesLab_IncludesPh", "IncludesPharmacy"),
+            ("IX_SubscriptionPlans_PlanType_IncludesCms_IncludesLab_IncludesPh", "DurationMonths"),
+        };
 
         [AllowNull]
         public override string ConnectionString { get; set; } = "";
@@ -171,6 +179,18 @@ public sealed class MySqlSchemaSyncTests
                     return table.CreateDataReader();
                 }
 
+                if (CommandText.Contains("FROM INFORMATION_SCHEMA.STATISTICS", StringComparison.OrdinalIgnoreCase) &&
+                    CommandText.Contains("TABLE_NAME = 'SubscriptionPlans'", StringComparison.OrdinalIgnoreCase))
+                {
+                    table.Columns.Add("INDEX_NAME", typeof(string));
+                    table.Columns.Add("COLUMN_NAME", typeof(string));
+                    foreach (var (indexName, columnName) in _conn.SubscriptionPlanUniqueIndexColumns)
+                    {
+                        table.Rows.Add(indexName, columnName);
+                    }
+                    return table.CreateDataReader();
+                }
+
                 if (CommandText.Contains("FROM INFORMATION_SCHEMA.STATISTICS", StringComparison.OrdinalIgnoreCase))
                 {
                     table.Columns.Add("TABLE_NAME", typeof(string));
@@ -298,5 +318,26 @@ public sealed class MySqlSchemaSyncTests
         Assert.Contains("`GatewayPaymentId` varchar(150) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NULL", combinedLinksAlter, StringComparison.Ordinal);
         Assert.Contains("`GatewayOrderId` varchar(150) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NULL", combinedLinksAlter, StringComparison.Ordinal);
         Assert.Contains("`GatewayIdempotencyKey` char(36) COLLATE ascii_general_ci NULL", combinedLinksAlter, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async System.Threading.Tasks.Task EnsureCashfreeSchemaAsync_ReplacesLegacySubscriptionPlanIndex_WithShort64CharSafeUniqueIndex()
+    {
+        using var conn = new FakeMySqlSchemaConnection();
+        await MySqlSchemaSync.EnsureCashfreeSchemaAsync(conn, NullLogger.Instance);
+
+        Assert.Contains(conn.ExecutedSql, sql =>
+            sql.Equals("DROP INDEX `IX_SubscriptionPlans_PlanType_IncludesCms_IncludesLab_IncludesPh` ON `SubscriptionPlans`", StringComparison.Ordinal));
+        var createIndexSql = Assert.Single(conn.ExecutedSql, sql =>
+            sql.StartsWith("CREATE UNIQUE INDEX `UX_SubscriptionPlans_PlanConfig_Active` ON `SubscriptionPlans`", StringComparison.Ordinal));
+        Assert.Contains("`DeletedToken`", createIndexSql, StringComparison.Ordinal);
+
+        foreach (Match m in Regex.Matches(createIndexSql, @"INDEX\s+`([^`]+)`"))
+        {
+            Assert.True(m.Groups[1].Value.Length <= 64, $"Index identifier exceeds 64 chars: {m.Groups[1].Value}");
+        }
+
+        Assert.DoesNotContain(conn.ExecutedSql, sql =>
+            sql.Contains("IX_SubscriptionPlans_PlanType_IncludesCms_IncludesLab_IncludesPharmacy_DurationMonths", StringComparison.Ordinal));
     }
 }
