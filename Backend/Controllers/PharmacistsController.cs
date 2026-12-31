@@ -125,4 +125,29 @@ public class PharmacistsController : ControllerBase
 
         return Ok(pharmacists);
     }
+
+    [HttpDelete("{id:int}")]
+    public async Task<IActionResult> Delete(int id)
+    {
+        var admin = await GetAdminAsync();
+        if (admin == null || !admin.HospitalId.HasValue)
+            return Forbid();
+
+        var pharmacist = await _db.Users.FirstOrDefaultAsync(x =>
+            x.Id == id && x.HospitalId == admin.HospitalId.Value && x.Role == "Pharmacist");
+        if (pharmacist == null)
+            return NotFound(new { message = "Pharmacist not found." });
+
+        _db.Users.Remove(pharmacist);
+        try
+        {
+            await _db.SaveChangesAsync();
+        }
+        catch (DbUpdateException)
+        {
+            return Conflict(new { message = "Unable to delete this pharmacist because the account is linked to other records. Deactivate the account instead." });
+        }
+
+        return Ok(new { message = "Pharmacist deleted successfully." });
+    }
 }
