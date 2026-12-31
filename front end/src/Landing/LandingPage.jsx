@@ -1,5 +1,5 @@
-import React, { useMemo, useRef, useState } from "react";
-import { Link } from "react-router-dom";
+import React, { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Link, useLocation } from "react-router-dom";
 import {
   Activity,
   ArrowRight,
@@ -54,6 +54,11 @@ function getLocalGreeting(date = new Date()) {
 }
 
 function LandingPage() {
+  const { pathname } = useLocation();
+  const isHome = pathname === "/";
+  const showModules = isHome || pathname === "/features" || pathname === "/modules";
+  const showReports = isHome || pathname === "/reports";
+  useLayoutEffect(() => { window.scrollTo(0, 0); }, [pathname]);
   const { appName, branding } = useAppBranding();
   const videoRef = useRef(null);
   const [isVideoLoaded, setIsVideoLoaded] = useState(false);
@@ -70,8 +75,8 @@ function LandingPage() {
   return (
     <main className="landing-page">
       {/* HERO SECTION WITH VIDEO BACKGROUND */}
-      <section className="landing-hero">
-        <div className="landing-video-container">
+      <section className={`landing-hero${isHome ? "" : " landing-hero-nav-only"}`}>
+        {isHome && <div className="landing-video-container">
           <video
             ref={videoRef}
             className={`landing-hero-video ${isVideoLoaded ? "loaded" : ""}`}
@@ -87,7 +92,7 @@ function LandingPage() {
           <div className="landing-hero-overlay" />
           <div className="landing-hero-ambient-glow" />
           <div className="landing-hero-grid-mesh" />
-        </div>
+        </div>}
 
         {/* NAVIGATION BAR */}
         <header className="landing-nav" aria-label="Primary Navigation">
@@ -107,7 +112,7 @@ function LandingPage() {
 
           <div className="landing-nav-center">
             <nav className="landing-primary-links" aria-label="Main navigation">
-              <a href="#top" className="is-active">Home</a><a href="#modules-section">Features</a><a href="#modules-section">Modules</a><a href="#workflow-section">Roles</a><a href="#reports-section">Reports</a><a href="#contact-section">Contact</a>
+              <Link to="/" className={isHome ? "is-active" : undefined}>Home</Link><Link to="/features" className={pathname === "/features" ? "is-active" : undefined}>Features</Link><Link to="/modules" className={pathname === "/modules" ? "is-active" : undefined}>Modules</Link><Link to="/reports" className={pathname === "/reports" ? "is-active" : undefined}>Reports</Link><Link to="/contact" className={pathname === "/contact" ? "is-active" : undefined}>Contact</Link>
             </nav>
           </div>
 
@@ -120,7 +125,7 @@ function LandingPage() {
         </header>
 
         {/* HERO CONTENT */}
-        <div className="landing-hero-layout" id="top">
+        {isHome && <div className="landing-hero-layout" id="top">
           <div className="landing-hero-content">
             {branding?.heroBadgeText ? (
               <div className="landing-hero-kicker"><span className="landing-status-dot" />{branding.heroBadgeText}</div>
@@ -163,13 +168,13 @@ function LandingPage() {
             </div>
             <div className="landing-dashboard-phone"><strong><BrandLogo size={14} /> {branding?.dashboardPreviewBrandName || appName}</strong><b>Today's Queue</b><span>Appointments</span><span>Patient records</span><span>Billing</span></div>
           </div>
-        </div>
+        </div>}
 
       </section>
 
 
       {/* CLINICAL WORKFLOW STEPPER STRIP */}
-      <section className="landing-strip-container" id="workflow-section" aria-label="Clinical Workflow Steps">
+      {isHome && <section className="landing-strip-container" id="workflow-section" aria-label="Clinical Workflow Steps">
         <div className="landing-strip">
           {flow.map((item, idx) => (
             <div className="landing-step" key={item.step}>
@@ -196,10 +201,10 @@ function LandingPage() {
         <p className="landing-strip-note">
           Care workflow connects intake through visit records; outpatient (OP), laboratory, and pharmacy billing may occur per stage or at checkout.
         </p>
-      </section>
+      </section>}
 
       {/* CORE CLINICAL MODULES SECTION */}
-      <section className="landing-section" id="modules-section">
+      {showModules && <section className="landing-section" id="modules-section">
         <div className="landing-section-head">
           <div className="landing-section-badge">
             <Activity size={15} />
@@ -231,10 +236,10 @@ function LandingPage() {
             </article>
           ))}
         </div>
-      </section>
+      </section>}
 
       {/* ADMINISTRATION AND RECORDS OVERVIEW */}
-      <section className="landing-insight" id="reports-section">
+      {showReports && <section className="landing-insight" id="reports-section">
         <div className="landing-insight-content">
           <div className="landing-insight-badge">
             <Building2 size={16} />
@@ -287,7 +292,7 @@ function LandingPage() {
             </div>
           </div>
         </div>
-      </section>
+      </section>}
 
       {/* REFINED SYSTEM FOOTER */}
       <footer className="landing-footer" id="contact-section">
@@ -312,7 +317,7 @@ function LandingPage() {
               <ul className="landing-footer-topic-list">
                 {footerTopicItems.map((topic) => (
                   <li key={topic}>
-                    <a href="#modules-section">{topic}</a>
+                    <Link to="/modules">{topic}</Link>
                   </li>
                 ))}
               </ul>
