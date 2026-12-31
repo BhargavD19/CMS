@@ -2108,7 +2108,15 @@ const buildGeneralSettingsPayload = (settings = {}) => {
     currency: settingText(source, ["currency", "defaultCurrency", "currencyCode"], defaultSettingsPayload.currency),
     status: normalizeSettingStatus(pick(source, ["status"], defaultSettingsPayload.status), defaultSettingsPayload.status),
     configurationNotes: settingText(source, ["configurationNotes", "notes", "description"], defaultSettingsPayload.configurationNotes),
+    supportEmail: settingText(source, ["supportEmail", "SupportEmail"], ""),
+    supportPhone: settingText(source, ["supportPhone", "SupportPhone"], ""),
+    address: settingText(source, ["address", "Address"], ""),
   };
+};
+
+const hasGeneralContactValue = (source, key) => {
+  const capitalizedKey = key.charAt(0).toUpperCase() + key.slice(1);
+  return source?.[key] !== undefined || source?.[capitalizedKey] !== undefined;
 };
 
 const buildEmailSettingsPayload = (settings = {}) => {
@@ -2172,6 +2180,9 @@ export const normalizeSettings = (settings = {}) => {
       status: general.status,
       notes: general.configurationNotes,
       configurationNotes: general.configurationNotes,
+      supportEmail: general.supportEmail,
+      supportPhone: general.supportPhone,
+      address: general.address,
     },
     branding: {
       ...DEFAULT_BRANDING_TEMPLATES,
@@ -3440,10 +3451,24 @@ export const updateSettings = async (settings) => {
 };
 
 export const updateGeneralSettings = async (settings) => {
+  const source = sectionObject(settings, "general");
+  const contactKeys = ["supportEmail", "supportPhone", "address"];
+  const missingContactKeys = contactKeys.filter((key) => !hasGeneralContactValue(source, key));
+  let payload = buildGeneralSettingsPayload(settings);
+
+  if (missingContactKeys.length) {
+    const current = await superAdminRequest(SUPER_ADMIN_API.settingsGeneral);
+    const currentSource = sectionObject(current, "general");
+    const currentPayload = buildGeneralSettingsPayload(currentSource);
+    for (const key of missingContactKeys) {
+      payload[key] = currentPayload[key];
+    }
+  }
+
   const result = await saveSettingsSection(
     "general",
     SUPER_ADMIN_API.settingsGeneral,
-    buildGeneralSettingsPayload(settings)
+    payload
   );
   const updatedAppName = String(
     settings?.appName ?? result?.general?.appName ?? result?.appName ?? ""

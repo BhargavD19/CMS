@@ -28,7 +28,6 @@ public sealed class AppBrandingTests
         "smtpUsername",
         "smtpPassword",
         "fromEmail",
-        "supportEmail",
         "secretKey",
         "publicKey",
         "merchantId",
@@ -39,6 +38,51 @@ public sealed class AppBrandingTests
         "smsConfigurationNotes",
         "emailConfigurationNotes"
     };
+
+    private static readonly HashSet<string> AllowedPublicKeys =
+        new(StringComparer.OrdinalIgnoreCase)
+        {
+            "appName",
+            "appFullName",
+            "appTagline",
+            "browserTitle",
+            "logoUrl",
+            "faviconUrl",
+            "footerBrandName",
+            "copyrightText",
+            "headerBrandName",
+            "headerTagline",
+            "heroBadgeText",
+            "heroHeading",
+            "heroDescription",
+            "staffPortalButtonText",
+            "patientRegisterButtonText",
+            "dashboardPreviewBrandName",
+            "featuresSectionHeading",
+            "featuresSectionDescription",
+            "modulesSectionHeading",
+            "modulesSectionDescription",
+            "rolesSectionHeading",
+            "rolesSectionDescription",
+            "footerHeading",
+            "footerDescription",
+            "loginHeading",
+            "loginWelcomeMessage",
+            "loginButtonText",
+            "loginRegistrationButtonText",
+            "loginSecurityMessage",
+            "loginFooterText",
+            "registerHeading",
+            "registerWelcomeMessage",
+            "forgotPasswordHeading",
+            "resetPasswordHeading",
+            "patientPortalBranding",
+            "dashboardBranding",
+            "supportEmail",
+            "supportPhone",
+            "address",
+            "updatedAt"
+        };
 
     private sealed class StubWebHostEnvironment : IWebHostEnvironment
     {
@@ -51,7 +95,7 @@ public sealed class AppBrandingTests
     }
 
     [Fact]
-    public async Task SettingsController_GetPublic_AllowsAnonymousAndExposesOnlyPublicBranding()
+    public async Task SettingsController_GetPublic_AllowsAnonymousAndExposesOnlyPublicBrandingAndApprovedContact()
     {
         var controllerType = typeof(SettingsController);
         var classAuthorize = controllerType.GetCustomAttribute<AuthorizeAttribute>();
@@ -79,10 +123,14 @@ public sealed class AppBrandingTests
         Assert.Equal("Welcome back to Pulseleef", emptyBody.GetProperty("loginWelcomeMessage").GetString());
         Assert.Equal("Pulseleef Care Management System", emptyBody.GetProperty("footerBrandName").GetString());
 
-        // Configured setting exposes only public branding and hides sensitive SMTP/SMS/Payment secrets.
+        // Configured setting exposes public branding and approved contact fields,
+        // while hiding sensitive SMTP/SMS/Payment secrets.
         db.Settings.Add(new Setting
         {
             ApplicationName = "Acme Health Clinic",
+            SupportEmail = "support@acme.example",
+            SupportPhone = "+91 98765 43210",
+            Address = "42 Health Avenue, Bengaluru",
             SmtpHost = "smtp.internal.example",
             SmtpUsername = "mailer@internal.example",
             SmtpPassword = "top-secret-smtp-password",
@@ -103,8 +151,15 @@ public sealed class AppBrandingTests
         Assert.Equal("Acme Health Clinic", configuredBody.GetProperty("appName").GetString());
         Assert.Equal("Acme Health Clinic Login", configuredBody.GetProperty("loginHeading").GetString());
         Assert.Equal("Welcome back to Acme Health Clinic", configuredBody.GetProperty("loginWelcomeMessage").GetString());
+        Assert.Equal("support@acme.example", configuredBody.GetProperty("supportEmail").GetString());
+        Assert.Equal("+91 98765 43210", configuredBody.GetProperty("supportPhone").GetString());
+        Assert.Equal("42 Health Avenue, Bengaluru", configuredBody.GetProperty("address").GetString());
 
         var exposedNames = configuredBody.EnumerateObject().Select(p => p.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        Assert.All(AllowedPublicKeys, key =>
+            Assert.True(exposedNames.Contains(key), $"Public settings response is missing approved key '{key}'."));
+        Assert.All(exposedNames, key =>
+            Assert.True(AllowedPublicKeys.Contains(key), $"Public settings response contains unapproved key '{key}'."));
         foreach (var forbidden in ForbiddenSensitivePublicKeys)
         {
             Assert.DoesNotContain(forbidden, exposedNames);

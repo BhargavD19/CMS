@@ -20,6 +20,7 @@ import {
 } from "../../../config/appBranding";
 import {
   validateEmailCom,
+  validateEmail,
   validateNumeric,
   validateText,
 } from "../../../utils/validation";
@@ -48,6 +49,9 @@ const defaultSettings = {
     name: DEFAULT_APP_NAME,
     status: "Enabled",
     notes: "Update general settings used across all clinics.",
+    supportEmail: "",
+    supportPhone: "",
+    address: "",
   },
   branding: {
     ...DEFAULT_BRANDING_TEMPLATES,
@@ -99,6 +103,9 @@ const fieldsBySection = {
     { name: "currency", label: "Currency", type: "select", options: currencies },
     { name: "status", label: "Status", type: "select", options: ["", "Enabled", "Disabled"] },
     { name: "notes", label: "Configuration Notes", type: "textarea", full: true },
+    { name: "supportEmail", label: "Support Email", type: "email", emailValidation: "general", section: "contact", allowEmpty: true },
+    { name: "supportPhone", label: "Support Phone", type: "tel", inputMode: "tel", section: "contact" },
+    { name: "address", label: "Office Address", type: "textarea", full: true, section: "contact" },
   ],
   email: [
     { name: "name", label: "Sender Name", required: true },
@@ -201,12 +208,17 @@ function Settings() {
     }
 
     const textField = fieldsBySection[activeSection].find((field) => {
-      if (field.type === "select" || field.type === "password" || !activeSettings[field.name]) {
+      if (field.type === "select" || field.type === "password") {
         return false;
       }
 
+      const rawValue = activeSettings[field.name];
+      if (field.allowEmpty && !String(rawValue || "").trim()) return false;
+      if (!rawValue) return false;
+
       if (field.type === "email") {
-        return Boolean(validateEmailCom(activeSettings[field.name], field.label));
+        const validator = field.emailValidation === "general" ? validateEmail : validateEmailCom;
+        return Boolean(validator(activeSettings[field.name], field.label));
       }
 
       if (field.type === "number") {
@@ -222,7 +234,9 @@ function Settings() {
       const value = activeSettings[textField.name];
       const message =
         textField.type === "email"
-          ? validateEmailCom(value, textField.label)
+          ? (textField.emailValidation === "general"
+            ? validateEmail(value, textField.label)
+            : validateEmailCom(value, textField.label))
           : textField.type === "number"
             ? validateNumeric(value, textField.label)
             : humanReadableSettingsFields.has(textField.name)
@@ -330,6 +344,48 @@ function Settings() {
     </>;
   }
 
+  const activeFields = fieldsBySection[activeSection];
+  const standardFields = activeSection === "general"
+    ? activeFields.filter((field) => field.section !== "contact")
+    : activeFields;
+  const contactFields = activeSection === "general"
+    ? activeFields.filter((field) => field.section === "contact")
+    : [];
+
+  const renderSettingsField = (field) => (
+    <div
+      className={`sa-form-field ${field.full ? "sa-form-field-full" : ""}`}
+      key={`${activeSection}-${field.name}`}
+    >
+      <label>{field.label}</label>
+      {field.type === "textarea" ? (
+        <textarea name={field.name} value={activeSettings[field.name] || ""} onChange={handleChange} />
+      ) : field.type === "select" ? (
+        <select name={field.name} value={activeSettings[field.name] ?? field.options[0]} onChange={handleChange}>
+          {field.options.map((option) => (
+            <option key={option || "empty"} value={option}>{option || "Select"}</option>
+          ))}
+        </select>
+      ) : field.type === "password" ? (
+        <PasswordField
+          name={field.name}
+          value={activeSettings[field.name] || ""}
+          onChange={handleChange}
+          required={field.required}
+        />
+      ) : (
+        <input
+          name={field.name}
+          type={field.type || "text"}
+          inputMode={field.inputMode}
+          value={activeSettings[field.name] || ""}
+          onChange={handleChange}
+          required={field.required}
+        />
+      )}
+    </div>
+  );
+
   return (
     <>
       <Header title="System Settings" subtitle="Configure global platform preferences." />
@@ -355,40 +411,14 @@ function Settings() {
         {error ? <div className="sa-state sa-state--error">{error}</div> : null}
         {success ? <div className="sa-state">{success}</div> : null}
 
-        <div className="sa-form-grid">
-          {fieldsBySection[activeSection].map((field) => (
-            <div
-              className={`sa-form-field ${field.full ? "sa-form-field-full" : ""}`}
-              key={`${activeSection}-${field.name}`}
-            >
-              <label>{field.label}</label>
-              {field.type === "textarea" ? (
-                <textarea name={field.name} value={activeSettings[field.name] || ""} onChange={handleChange} />
-              ) : field.type === "select" ? (
-                <select name={field.name} value={activeSettings[field.name] ?? field.options[0]} onChange={handleChange}>
-                  {field.options.map((option) => (
-                    <option key={option || "empty"} value={option}>{option || "Select"}</option>
-                  ))}
-                </select>
-              ) : field.type === "password" ? (
-                <PasswordField
-                  name={field.name}
-                  value={activeSettings[field.name] || ""}
-                  onChange={handleChange}
-                  required={field.required}
-                />
-              ) : (
-                <input
-                  name={field.name}
-                  type={field.type || "text"}
-                  value={activeSettings[field.name] || ""}
-                  onChange={handleChange}
-                  required={field.required}
-                />
-              )}
-            </div>
-          ))}
-        </div>
+        <div className="sa-form-grid">{standardFields.map(renderSettingsField)}</div>
+
+        {contactFields.length ? (
+          <section className="sa-form-section">
+            <h2 style={{ margin: "0 0 14px", fontSize: 18 }}>Website Contact Information</h2>
+            <div className="sa-form-grid">{contactFields.map(renderSettingsField)}</div>
+          </section>
+        ) : null}
 
         <div className="sa-page-actions" style={{ marginTop: 14 }}>
           <button className="sa-btn sa-btn-primary" disabled={saving}>

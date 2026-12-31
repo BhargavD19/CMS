@@ -431,6 +431,9 @@ public static class AppBrandingHelper
             patientPortalBranding = resolved.PatientPortalBranding,
             dashboardBranding = resolved.DashboardBranding,
 
+            supportEmail = setting?.SupportEmail,
+            supportPhone = setting?.SupportPhone,
+            address = setting?.Address,
             updatedAt = setting?.UpdatedAt
         };
     }

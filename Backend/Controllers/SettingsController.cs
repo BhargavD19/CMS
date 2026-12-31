@@ -515,6 +515,9 @@ public class SettingsController : ControllerBase
         setting.Currency = model.Currency?.Trim();
         setting.GeneralStatus = model.Status?.Trim();
         setting.ConfigurationNotes = model.ConfigurationNotes?.Trim();
+        setting.SupportEmail = model.SupportEmail?.Trim();
+        setting.SupportPhone = model.SupportPhone?.Trim();
+        setting.Address = model.Address?.Trim();
         setting.UpdatedAt = DateTime.UtcNow;
     }
 
@@ -600,6 +603,9 @@ public class SettingsController : ControllerBase
             currency = setting.Currency,
             status = setting.GeneralStatus,
             configurationNotes = setting.ConfigurationNotes,
+            supportEmail = setting.SupportEmail,
+            supportPhone = setting.SupportPhone,
+            address = setting.Address,
             updatedAt = setting.UpdatedAt
         };
     }

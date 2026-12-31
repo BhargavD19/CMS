@@ -132,6 +132,12 @@ export function buildBrandingState(rawInput = {}, previousRaw = null) {
 
   resolved.resolvedLogoUrl = resolved.logoUrl ? assetUrl(resolved.logoUrl) : "";
   resolved.resolvedFaviconUrl = resolved.faviconUrl ? assetUrl(resolved.faviconUrl) : "";
+  resolved.supportEmail =
+    typeof source.supportEmail === "string" ? source.supportEmail : "";
+  resolved.supportPhone =
+    typeof source.supportPhone === "string" ? source.supportPhone : "";
+  resolved.address =
+    typeof source.address === "string" ? source.address : "";
   resolved.raw = raw;
   resolved.templates = raw;
   resolved.updatedAt = source.updatedAt ?? previousRaw?.updatedAt ?? null;
@@ -170,7 +176,13 @@ export function setAppBrandingName(nextName) {
   const normalized = normalizeAppBrandingName(nextName);
   hasLoadedFromApi = true;
   const updated = buildBrandingState(
-    { ...currentBranding.raw, appName: normalized },
+    {
+      ...currentBranding.raw,
+      appName: normalized,
+      supportEmail: currentBranding.supportEmail,
+      supportPhone: currentBranding.supportPhone,
+      address: currentBranding.address,
+    },
     currentBranding.raw
   );
   if (
@@ -192,7 +204,13 @@ export function setAppBrandingConfig(nextConfig) {
   const source = nextConfig.resolved && !nextConfig.appFullName
     ? nextConfig.resolved
     : nextConfig;
-  const nextRawSeed = source;
+  const contactSeed = {};
+  for (const key of ["supportEmail", "supportPhone", "address"]) {
+    contactSeed[key] = Object.prototype.hasOwnProperty.call(source, key)
+      ? source[key]
+      : currentBranding[key];
+  }
+  const nextRawSeed = { ...source, ...contactSeed };
   const nextState = buildBrandingState(
     nextRawSeed,
     Object.keys(nextRawSeed).length <= 2 ? currentBranding.raw : null
