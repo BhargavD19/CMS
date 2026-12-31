@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { Building2, Eye, IndianRupee, RefreshCw, ShieldCheck, X } from "lucide-react";
+import { Building2, Eye, IndianRupee, Pencil, RefreshCw, ShieldCheck, Trash2, X } from "lucide-react";
 import Header from "../../../components/superadmin/Header";
 import DataTable from "../../../components/superadmin/DataTable";
 import SearchFilter from "../../../components/superadmin/SearchFilter";
@@ -14,6 +14,7 @@ import {
   createAdminSubscriptionPlan,
   updateAdminSubscriptionPlanPrice,
   updateAdminSubscriptionPlan,
+  deleteAdminSubscriptionPlan,
   assignSubscriptionToClinic,
   fetchAdminSubscriptions,
   fetchAdminSubscriptionPlans,
@@ -88,8 +89,155 @@ function Subscriptions() {
   const [demoPurchasesLoading, setDemoPurchasesLoading] = useState(true);
   const [demoPurchasesError, setDemoPurchasesError] = useState("");
   const [saving, setSaving] = useState(false);
+  const [editingPlan, setEditingPlan] = useState(null);
+  const [editForm, setEditForm] = useState(null);
+  const [editSubmitting, setEditSubmitting] = useState(false);
+  const [editError, setEditError] = useState("");
+  const [deletingPlanTarget, setDeletingPlanTarget] = useState(null);
+  const [deletingPlan, setDeletingPlan] = useState(false);
+  const [deleteError, setDeleteError] = useState("");
   const [error, setError] = useState("");
   const notifyError = (value) => { setError(value); toast.error(value); };
+
+  const openEditPlanModal = (plan) => {
+    if (!plan || saving || editSubmitting || deletingPlan) return;
+    setEditError("");
+    setEditingPlan(plan);
+    setEditForm({
+      name: plan.name || "",
+      planType: plan.planType || "Basic",
+      includesLab: plan.includesLab ? "true" : "false",
+      includesPharmacy: plan.includesPharmacy ? "true" : "false",
+      months: String(plan.durationMonths || 1),
+      price: plan.price != null ? String(plan.price) : "",
+      maxBranches: plan.maxBranches != null ? String(plan.maxBranches) : "1",
+      dailyAppointmentLimit: plan.dailyAppointmentLimit != null ? String(plan.dailyAppointmentLimit) : "20",
+      benefits: Array.isArray(plan.benefits) ? plan.benefits.join("\n") : "",
+      isActive: plan.isActive !== false ? "true" : "false",
+      version: plan.version ?? null,
+      updatedAt: plan.updatedAt ?? null,
+    });
+  };
+
+  const closeEditPlanModal = () => {
+    if (editSubmitting) return;
+    setEditingPlan(null);
+    setEditForm(null);
+    setEditError("");
+  };
+
+  const handleSaveEditedPlan = async (event) => {
+    event.preventDefault();
+    if (!editingPlan || !editForm || editSubmitting) return;
+    setEditError("");
+    setError("");
+
+    const trimmedName = String(editForm.name || "").trim();
+    const numericPrice = Number(editForm.price);
+    const maxBranches = Number(editForm.maxBranches);
+    const dailyAppointmentLimit = Number(editForm.dailyAppointmentLimit);
+    const durationMonths = Number(editForm.months);
+
+    if (!trimmedName || trimmedName.length > 120) {
+      setEditError("Plan name is required (maximum 120 characters).");
+      return;
+    }
+    if (!SUBSCRIPTION_PLAN_TYPES.includes(editForm.planType)) {
+      setEditError("Select a valid plan type.");
+      return;
+    }
+    if (!BILLING_CYCLES.some((cycle) => cycle.months === durationMonths)) {
+      setEditError("Select a valid billing cycle.");
+      return;
+    }
+    if (!Number.isFinite(numericPrice) || numericPrice < 0.01 || numericPrice > 999999999) {
+      setEditError("Price must be between 0.01 and 999999999.");
+      return;
+    }
+    if (Math.abs(numericPrice * 100 - Math.round(numericPrice * 100)) > 1e-6) {
+      setEditError("Price may have at most 2 decimal places.");
+      return;
+    }
+    if (!Number.isSafeInteger(maxBranches) || maxBranches < 1 || maxBranches > 10000) {
+      setEditError("Number of branches must be a whole number between 1 and 10000.");
+      return;
+    }
+    if (!Number.isSafeInteger(dailyAppointmentLimit) || dailyAppointmentLimit < 1 || dailyAppointmentLimit > 1000000) {
+      setEditError("Daily appointment limit must be a whole number between 1 and 1000000.");
+      return;
+    }
+
+    setEditSubmitting(true);
+    try {
+      const updated = await updateAdminSubscriptionPlan(editingPlan.id, {
+        name: trimmedName,
+        planType: editForm.planType,
+        includesCms: true,
+        includesLab: editForm.includesLab === "true",
+        includesPharmacy: editForm.includesPharmacy === "true",
+        durationMonths,
+        price: numericPrice,
+        maxBranches,
+        dailyAppointmentLimit,
+        benefits: editForm.benefits,
+        isActive: editForm.isActive === "true",
+        version: editForm.version,
+        updatedAt: editForm.updatedAt,
+      });
+
+      const refreshed = await fetchAdminSubscriptionPlans();
+      setPlans(refreshed);
+      setEditingPlan(null);
+      setEditForm(null);
+      toast.success((updated?.name || trimmedName) + " plan updated successfully.");
+      try {
+        setSubscriptions(await fetchAdminSubscriptions());
+      } catch (failure) {
+        notifyError("Plan updated, but subscriptions could not be refreshed: " + failure.message);
+      }
+    } catch (failure) {
+      const msg = failure.message || "Unable to update subscription plan.";
+      setEditError(msg);
+      notifyError(msg);
+    } finally {
+      setEditSubmitting(false);
+    }
+  };
+
+  const openDeletePlanModal = (plan) => {
+    if (!plan || saving || editSubmitting || deletingPlan) return;
+    setDeleteError("");
+    setDeletingPlanTarget(plan);
+  };
+
+  const closeDeletePlanModal = () => {
+    if (deletingPlan) return;
+    setDeletingPlanTarget(null);
+    setDeleteError("");
+  };
+
+  const handleConfirmDeletePlan = async () => {
+    if (!deletingPlanTarget || deletingPlan) return;
+    setDeletingPlan(true);
+    setDeleteError("");
+    setError("");
+    try {
+      const deletedName = deletingPlanTarget.name;
+      await deleteAdminSubscriptionPlan(deletingPlanTarget.id, {
+        version: deletingPlanTarget.version,
+      });
+      const refreshed = await fetchAdminSubscriptionPlans();
+      setPlans(refreshed);
+      setDeletingPlanTarget(null);
+      toast.success((deletedName || "Subscription plan") + " deleted successfully.");
+    } catch (failure) {
+      const msg = failure.message || "Unable to delete subscription plan.";
+      setDeleteError(msg);
+      notifyError(msg);
+    } finally {
+      setDeletingPlan(false);
+    }
+  };
   const loadSubscriptionRequests = useCallback(async () => {
     setRequestsLoading(true);
     setRequestsError("");
@@ -272,7 +420,12 @@ function Subscriptions() {
       let saved;
       let existingPlan = pricingPlan;
       if (existingPlan?.id) {
-        saved = await updateAdminSubscriptionPlan(existingPlan.id, { ...plan, isActive: existingPlan.isActive });
+        saved = await updateAdminSubscriptionPlan(existingPlan.id, {
+          ...plan,
+          isActive: existingPlan.isActive,
+          version: existingPlan.version,
+          updatedAt: existingPlan.updatedAt,
+        });
       } else {
         saved = await createAdminSubscriptionPlan(plan);
       }
@@ -402,15 +555,44 @@ function Subscriptions() {
         <h3>Saved Plans</h3>
         <div className="sa-subscription-table-scroll sa-subscription-table-scroll--plans">
           <DataTable columns={[
-            { key: "name", label: "Plan", width: "minmax(220px, 1fr)" },
-            { key: "planType", label: "Type", width: "150px" },
-            { key: "includesLab", label: "Lab Access", width: "140px", render: (plan) => plan.includesLab ? "With Lab" : "Without Lab" },
-            { key: "includesPharmacy", label: "Pharmacy Access", width: "160px", render: (plan) => plan.includesPharmacy ? "With Pharmacy" : "Without Pharmacy" },
-            { key: "billingCycle", label: "Billing Cycle", width: "130px" },
-            { key: "price", label: "Price", width: "130px", render: (plan) => formatIndianCurrency(plan.price) },
-            { key: "maxBranches", label: "Branches", width: "100px", render: plan => plan.maxBranches ?? "Not configured" },
-            { key: "benefits", label: "Benefits", width: "minmax(200px, 1fr)", render: plan => plan.benefits.length ? plan.benefits.join("; ") : "None" },
-            { key: "isActive", label: "Status", width: "100px", render: (plan) => plan.isActive ? "Active" : "Inactive" },
+            { key: "name", label: "Plan", width: "minmax(185px, 1.3fr)" },
+            { key: "planType", label: "Type", width: "85px" },
+            { key: "includesLab", label: "Lab Access", width: "105px", render: (plan) => plan.includesLab ? "With Lab" : "Without Lab" },
+            { key: "includesPharmacy", label: "Pharmacy Access", width: "130px", render: (plan) => plan.includesPharmacy ? "With Pharmacy" : "Without Pharmacy" },
+            { key: "billingCycle", label: "Billing Cycle", width: "105px" },
+            { key: "price", label: "Price", width: "90px", render: (plan) => formatIndianCurrency(plan.price) },
+            { key: "maxBranches", label: "Branches", width: "85px", render: plan => plan.maxBranches ?? "Not configured" },
+            { key: "benefits", label: "Benefits", width: "minmax(150px, 1fr)", render: plan => plan.benefits.length ? plan.benefits.join("; ") : "None" },
+            { key: "isActive", label: "Status", width: "80px", render: (plan) => plan.isActive ? "Active" : "Inactive" },
+            {
+              key: "actions",
+              label: "Actions",
+              width: "100px",
+              render: (plan) => (
+                <div className="sa-plan-actions-cell">
+                  <button
+                    type="button"
+                    className="sa-plan-action-btn"
+                    title={`Edit ${plan.name}`}
+                    aria-label={`Edit ${plan.name}`}
+                    onClick={() => openEditPlanModal(plan)}
+                    disabled={saving || editSubmitting || deletingPlan}
+                  >
+                    <Pencil size={15} />
+                  </button>
+                  <button
+                    type="button"
+                    className="sa-plan-action-btn sa-plan-action-btn--danger"
+                    title={`Delete ${plan.name}`}
+                    aria-label={`Delete ${plan.name}`}
+                    onClick={() => openDeletePlanModal(plan)}
+                    disabled={saving || editSubmitting || deletingPlan}
+                  >
+                    <Trash2 size={15} />
+                  </button>
+                </div>
+              ),
+            },
           ]} rows={plans} loading={loading} emptyMessage="No plans saved." className="sa-table--subscription-plans" />
         </div>
       </section>
@@ -446,6 +628,253 @@ function Subscriptions() {
       </form>
 
       </>}
+
+      {editingPlan && editForm ? (
+        <div
+          className="sa-modal-backdrop"
+          role="presentation"
+          onClick={(event) => {
+            if (event.target === event.currentTarget) closeEditPlanModal();
+          }}
+        >
+          <div
+            className="sa-modal sa-modal--plan-edit"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="edit-plan-modal-title"
+          >
+            <div className="sa-modal-header">
+              <h2 id="edit-plan-modal-title">Edit Subscription Plan</h2>
+              <button
+                type="button"
+                className="sa-modal-close"
+                aria-label="Close edit plan modal"
+                onClick={closeEditPlanModal}
+                disabled={editSubmitting}
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <p className="sa-plan-modal-subtitle">
+              Updates apply to future purchases only. Existing clinic subscriptions, branch limits, purchased permissions, invoices, and pending payment orders remain unchanged.
+            </p>
+            <form onSubmit={handleSaveEditedPlan} noValidate>
+              <div className="sa-form-grid">
+                <div className="sa-form-field">
+                  <label htmlFor="edit-plan-name">Plan Name</label>
+                  <input
+                    id="edit-plan-name"
+                    type="text"
+                    maxLength={120}
+                    required
+                    disabled={editSubmitting}
+                    value={editForm.name}
+                    onChange={(event) => setEditForm({ ...editForm, name: event.target.value })}
+                  />
+                </div>
+                <div className="sa-form-field">
+                  <label htmlFor="edit-plan-type">Plan Type</label>
+                  <select
+                    id="edit-plan-type"
+                    disabled={editSubmitting}
+                    value={editForm.planType}
+                    onChange={(event) => setEditForm({ ...editForm, planType: event.target.value })}
+                  >
+                    {SUBSCRIPTION_PLAN_TYPES.map((type) => (
+                      <option key={type} value={type}>{type}</option>
+                    ))}
+                  </select>
+                </div>
+                <div className="sa-form-field">
+                  <label htmlFor="edit-plan-lab">Lab Access</label>
+                  <select
+                    id="edit-plan-lab"
+                    disabled={editSubmitting}
+                    value={editForm.includesLab}
+                    onChange={(event) => setEditForm({ ...editForm, includesLab: event.target.value })}
+                  >
+                    <option value="true">With Lab</option>
+                    <option value="false">Without Lab</option>
+                  </select>
+                </div>
+                <div className="sa-form-field">
+                  <label htmlFor="edit-plan-pharmacy">Pharmacy Access</label>
+                  <select
+                    id="edit-plan-pharmacy"
+                    disabled={editSubmitting}
+                    value={editForm.includesPharmacy}
+                    onChange={(event) => setEditForm({ ...editForm, includesPharmacy: event.target.value })}
+                  >
+                    <option value="true">With Pharmacy</option>
+                    <option value="false">Without Pharmacy</option>
+                  </select>
+                </div>
+                <div className="sa-form-field">
+                  <label htmlFor="edit-plan-cycle">Billing Cycle</label>
+                  <select
+                    id="edit-plan-cycle"
+                    disabled={editSubmitting}
+                    value={editForm.months}
+                    onChange={(event) => setEditForm({ ...editForm, months: event.target.value })}
+                  >
+                    {BILLING_CYCLES.map((cycle) => (
+                      <option key={cycle.months} value={cycle.months}>{cycle.label}</option>
+                    ))}
+                  </select>
+                </div>
+                <div className="sa-form-field">
+                  <label htmlFor="edit-plan-price">Price (INR)</label>
+                  <input
+                    id="edit-plan-price"
+                    type="number"
+                    min="0.01"
+                    max="999999999"
+                    step="0.01"
+                    required
+                    disabled={editSubmitting}
+                    value={editForm.price}
+                    onChange={(event) => setEditForm({ ...editForm, price: event.target.value })}
+                  />
+                </div>
+                <div className="sa-form-field">
+                  <label htmlFor="edit-plan-branches">Number of Branches</label>
+                  <input
+                    id="edit-plan-branches"
+                    type="number"
+                    min="1"
+                    max="10000"
+                    step="1"
+                    required
+                    disabled={editSubmitting}
+                    value={editForm.maxBranches}
+                    onChange={(event) => setEditForm({ ...editForm, maxBranches: event.target.value })}
+                  />
+                </div>
+                <div className="sa-form-field">
+                  <label htmlFor="edit-plan-appointments">Daily Appointment Limit</label>
+                  <input
+                    id="edit-plan-appointments"
+                    type="number"
+                    min="1"
+                    max="1000000"
+                    step="1"
+                    required
+                    disabled={editSubmitting}
+                    value={editForm.dailyAppointmentLimit}
+                    onChange={(event) => setEditForm({ ...editForm, dailyAppointmentLimit: event.target.value })}
+                  />
+                </div>
+                <div className="sa-form-field">
+                  <label htmlFor="edit-plan-status">Status</label>
+                  <select
+                    id="edit-plan-status"
+                    disabled={editSubmitting}
+                    value={editForm.isActive}
+                    onChange={(event) => setEditForm({ ...editForm, isActive: event.target.value })}
+                  >
+                    <option value="true">Active</option>
+                    <option value="false">Inactive</option>
+                  </select>
+                </div>
+                <div className="sa-form-field" style={{ gridColumn: "1 / -1" }}>
+                  <label htmlFor="edit-plan-benefits">Benefits (one per line)</label>
+                  <textarea
+                    id="edit-plan-benefits"
+                    rows={3}
+                    disabled={editSubmitting}
+                    value={editForm.benefits}
+                    onChange={(event) => setEditForm({ ...editForm, benefits: event.target.value })}
+                  />
+                </div>
+              </div>
+              {editError ? (
+                <div className="sa-plan-modal-error" role="alert">
+                  {editError}
+                </div>
+              ) : null}
+              <div className="sa-subscription-actions" style={{ marginTop: "18px" }}>
+                <button
+                  type="button"
+                  className="sa-btn"
+                  onClick={closeEditPlanModal}
+                  disabled={editSubmitting}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="sa-btn sa-btn-primary"
+                  disabled={editSubmitting}
+                >
+                  {editSubmitting ? "Saving Changes..." : "Save Changes"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      ) : null}
+
+      {deletingPlanTarget ? (
+        <div
+          className="sa-modal-backdrop"
+          role="presentation"
+          onClick={(event) => {
+            if (event.target === event.currentTarget) closeDeletePlanModal();
+          }}
+        >
+          <div
+            className="sa-modal sa-modal--plan-delete"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="delete-plan-modal-title"
+          >
+            <div className="sa-modal-header">
+              <h2 id="delete-plan-modal-title">Delete Subscription Plan</h2>
+              <button
+                type="button"
+                className="sa-modal-close"
+                aria-label="Close delete confirmation"
+                onClick={closeDeletePlanModal}
+                disabled={deletingPlan}
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <p className="sa-plan-modal-subtitle">
+              Are you sure you want to delete this subscription plan?
+            </p>
+            <div className="sa-plan-delete-target">
+              <div>{deletingPlanTarget.name}</div>
+              <small style={{ color: "#64748b", fontWeight: 400 }}>
+                {deletingPlanTarget.planType} · {deletingPlanTarget.billingCycle} · {formatIndianCurrency(deletingPlanTarget.price)}
+              </small>
+            </div>
+            {deleteError ? (
+              <div className="sa-plan-modal-error" role="alert">
+                {deleteError}
+              </div>
+            ) : null}
+            <div className="sa-subscription-actions" style={{ marginTop: "18px" }}>
+              <button
+                type="button"
+                className="sa-btn"
+                onClick={closeDeletePlanModal}
+                disabled={deletingPlan}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="sa-btn sa-btn-danger"
+                onClick={handleConfirmDeletePlan}
+                disabled={deletingPlan}
+              >
+                {deletingPlan ? "Deleting..." : "Delete Plan"}
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }

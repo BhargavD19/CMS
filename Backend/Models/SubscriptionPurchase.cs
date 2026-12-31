@@ -34,6 +34,12 @@ public class SubscriptionPurchase : IValidatableObject
 
     public SubscriptionPlan SubscriptionPlan { get; set; } = null!;
 
+    [MaxLength(120)]
+    public string? PurchasedPlanName { get; set; }
+
+    [MaxLength(30)]
+    public string? PurchasedPlanType { get; set; }
+
     // Actual amount payable for this purchase.
     // For upgrades, this is after unused credit.
     [Column(TypeName = "decimal(18,2)")]

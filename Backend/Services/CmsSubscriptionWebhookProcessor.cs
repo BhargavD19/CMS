@@ -918,6 +918,9 @@ public sealed class CmsSubscriptionWebhookProcessor
         {
             HospitalId = purchase.HospitalId.Value,
             SubscriptionPlanId = purchase.SubscriptionPlanId,
+            PurchasedPlanName = purchase.PurchasedPlanName,
+            PurchasedPlanType = purchase.PurchasedPlanType,
+            PurchasedDurationMonths = purchase.PurchasedDurationMonths,
             StartDate = now,
             EndDate = now.AddMonths(purchase.PurchasedDurationMonths),
             Amount = purchase.Amount,
