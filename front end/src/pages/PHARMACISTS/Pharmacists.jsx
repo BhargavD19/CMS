@@ -335,7 +335,7 @@ export default function Pharmacists() {
 
     setActionLoadingId(String(userId));
     try {
-      const response = await fetch(apiUrl(replacePathParams(API_ENDPOINTS.users.byId, { id: userId })), {
+      const response = await fetch(apiUrl(replacePathParams(API_ENDPOINTS.pharmacists.byId, { id: userId })), {
         method: "DELETE",
         headers: getApiHeaders(),
       });

@@ -9083,6 +9083,11 @@ html body .reception-module .rc-latest-bills--diagnostic .rc-latest-bill-actions
   white-space: nowrap !important;
 }
 
+html body .reception-module .rc-latest-bills--diagnostic .rc-latest-bills-table-head > span:last-child {
+  justify-content: flex-start;
+  text-align: left;
+}
+
 html body .reception-module .rc-latest-bills--diagnostic .rc-latest-bill-actions > button {
   display: inline-flex !important;
   flex: 0 0 auto !important;

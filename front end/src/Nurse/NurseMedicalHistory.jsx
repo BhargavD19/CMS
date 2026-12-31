@@ -68,8 +68,7 @@ const normalizePatientHistoryResponse = (data, patientId) => {
 const deleteLocalHistory = (historyId) => {
   const nextRecords = readLocalHistories().filter(
     (record) =>
-      String(record.id || record.medicalHistoryId || record.historyId) !== String(historyId) &&
-      String(record.patientId) !== String(historyId)
+      String(record.id || record.medicalHistoryId || record.historyId) !== String(historyId)
   );
   writeLocalHistories(nextRecords);
 };
@@ -130,15 +129,9 @@ export const nurseMedicalHistoryRequestJson = async (path, options = {}) => {
 
   if (method === "DELETE" && patientHistoryMatch) {
     const historyId = patientHistoryMatch[1];
-    return tryRequests(
-      [
-        () => nursePatientsRequestJson(raw, options),
-      ],
-      () => {
-        deleteLocalHistory(historyId);
-        return { ok: true };
-      }
-    );
+    const response = await nursePatientsRequestJson(raw, options);
+    deleteLocalHistory(historyId);
+    return response;
   }
 
   if (method === "POST" && /^Appointment\/([^/]+)\/documents$/i.test(raw)) {
