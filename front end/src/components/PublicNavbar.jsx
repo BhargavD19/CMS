@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ChevronRight, Menu, X } from "lucide-react";
 import { Link, useLocation } from "react-router-dom";
 import { useAppBranding } from "../config/appBranding";
@@ -11,6 +11,44 @@ const PUBLIC_NAV_ITEMS = [
   { label: "Reports", to: "/reports" },
   { label: "Contact", to: "/contact" },
 ];
+
+let lastPopStateTimestamp = 0;
+let popListenerAttached = false;
+
+const ensurePopListener = () => {
+  if (popListenerAttached || typeof window === "undefined") return;
+  popListenerAttached = true;
+  window.addEventListener("popstate", () => {
+    lastPopStateTimestamp = Date.now();
+  });
+};
+
+const releaseStaleScrollLocks = () => {
+  if (typeof document === "undefined") return;
+  document.body?.classList?.remove("auth-page-no-scroll");
+  if (document.body?.style) {
+    if (document.body.style.overflow === "hidden") document.body.style.overflow = "";
+    if (document.body.style.overflowY === "hidden") document.body.style.overflowY = "";
+    if (document.body.style.position === "fixed") document.body.style.position = "";
+  }
+  if (document.documentElement?.style) {
+    if (document.documentElement.style.overflow === "hidden") document.documentElement.style.overflow = "";
+    if (document.documentElement.style.overflowY === "hidden") document.documentElement.style.overflowY = "";
+  }
+};
+
+const safeScrollToTop = (behavior = "auto") => {
+  if (typeof window === "undefined" || typeof window.scrollTo !== "function") return;
+  try {
+    if (behavior === "smooth") {
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    } else {
+      window.scrollTo(0, 0);
+    }
+  } catch {
+    // Ignore environments like jsdom where window.scrollTo is not implemented.
+  }
+};
 
 const normalizePath = (value = "/") => {
   const cleaned = String(value || "/").trim().toLowerCase().replace(/\/+$/, "");
@@ -27,13 +65,35 @@ const isNavItemActive = (itemTo, currentPath) => {
 };
 
 export default function PublicNavbar({ onNavigateAway } = {}) {
-  const { pathname } = useLocation();
+  const { pathname, hash } = useLocation();
   const { appName, branding } = useAppBranding();
   const [mobileOpen, setMobileOpen] = useState(false);
+  const headerRef = useRef(null);
+
+  ensurePopListener();
+
+  useLayoutEffect(() => {
+    releaseStaleScrollLocks();
+
+    if (typeof window === "undefined") return;
+    if (hash) {
+      const targetId = decodeURIComponent(String(hash).replace(/^#/, ""));
+      const targetEl = targetId ? document.getElementById(targetId) : null;
+      if (targetEl && typeof targetEl.scrollIntoView === "function") {
+        targetEl.scrollIntoView({ block: "start" });
+        return;
+      }
+    }
+
+    const isBackOrForward = Date.now() - lastPopStateTimestamp < 250;
+    if (!isBackOrForward) {
+      safeScrollToTop("auto");
+    }
+  }, [pathname, hash]);
 
   useEffect(() => {
     setMobileOpen(false);
-  }, [pathname]);
+  }, [pathname, hash]);
 
   useEffect(() => {
     if (!mobileOpen || typeof window === "undefined") return undefined;
@@ -42,8 +102,17 @@ export default function PublicNavbar({ onNavigateAway } = {}) {
         setMobileOpen(false);
       }
     };
+    const handlePointerDown = (event) => {
+      if (headerRef.current && !headerRef.current.contains(event.target)) {
+        setMobileOpen(false);
+      }
+    };
     window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
+    document.addEventListener("pointerdown", handlePointerDown);
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown);
+      document.removeEventListener("pointerdown", handlePointerDown);
+    };
   }, [mobileOpen]);
 
   const handleLinkClick = (targetPath) => (event) => {
@@ -52,11 +121,15 @@ export default function PublicNavbar({ onNavigateAway } = {}) {
     }
     if (!event.defaultPrevented) {
       setMobileOpen(false);
+      releaseStaleScrollLocks();
+      if (normalizePath(pathname) === normalizePath(targetPath) && !hash) {
+        safeScrollToTop("smooth");
+      }
     }
   };
 
   return (
-    <header className="landing-nav landing-nav--sticky" aria-label="Primary Navigation">
+    <header ref={headerRef} className="landing-nav landing-nav--sticky" aria-label="Primary Navigation">
       <div className="landing-nav-inner">
         <Link className="landing-brand" to="/" onClick={handleLinkClick("/")}>
           <span className="landing-brand-mark">

@@ -151,6 +151,7 @@ function hasPlaceholdersChanged(template, resolvedValue, appName) {
 
 let currentBranding = buildBrandingState(DEFAULT_BRANDING_TEMPLATES);
 let hasLoadedFromApi = false;
+let hasSettledInitialLoad = false;
 let inFlightLoad = null;
 const listeners = new Set();
 
@@ -264,7 +265,9 @@ export async function loadAppBranding({ force = false } = {}) {
     } catch {
       return currentBranding.appName;
     } finally {
+      hasSettledInitialLoad = true;
       inFlightLoad = null;
+      notifyListeners();
     }
   })();
 
@@ -274,6 +277,7 @@ export async function loadAppBranding({ force = false } = {}) {
 export function resetAppBrandingForTest() {
   currentBranding = buildBrandingState(DEFAULT_BRANDING_TEMPLATES);
   hasLoadedFromApi = false;
+  hasSettledInitialLoad = false;
   inFlightLoad = null;
   notifyListeners();
 }
@@ -322,6 +326,7 @@ function useAppBrandingSubscription() {
   return {
     appName: branding.appName,
     branding,
+    isBrandingLoaded: hasLoadedFromApi || hasSettledInitialLoad,
     defaultAppName: DEFAULT_APP_NAME,
     defaultTemplates: DEFAULT_BRANDING_TEMPLATES,
     isDefaultBrand: branding.appName === DEFAULT_APP_NAME && !branding.logoUrl && !branding.faviconUrl,

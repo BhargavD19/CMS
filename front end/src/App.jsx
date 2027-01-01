@@ -95,8 +95,11 @@ const PatientRoute = ({ children }) => {
 };
 
 function resolveRouteTitle(pathname = "/") {
-  const path = String(pathname || "/").toLowerCase();
-  if (path === "/" || path === "") return "";
+  const path = String(pathname || "/").trim().toLowerCase().replace(/\/+$/, "") || "/";
+  if (path === "/") return "";
+  if (path === "/features" || path === "/modules") return "Features";
+  if (path === "/reports") return "Reports";
+  if (path === "/contact") return "Contact";
   if (path === "/plans" || path === "/pricing") return "Pricing & Plans";
   if (path.startsWith("/subscribe/")) return "Subscription Checkout";
   if (path.startsWith("/register/clinic-owner")) return "Clinic Registration";
