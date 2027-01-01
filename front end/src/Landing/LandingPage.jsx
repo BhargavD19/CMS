@@ -1,4 +1,4 @@
-import React, { useLayoutEffect, useMemo, useRef, useState } from "react";
+import React, { useMemo, useRef, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
 import {
   Activity,
@@ -10,6 +10,9 @@ import {
   FileText,
   FlaskConical,
   HeartPulse,
+  Mail,
+  MapPin,
+  Phone,
   ReceiptText,
   ShieldCheck,
   Stethoscope,
@@ -88,11 +91,13 @@ function getLocalGreeting(date = new Date()) {
 
 function LandingPage() {
   const { pathname } = useLocation();
-  const isHome = pathname === "/";
-  const showModules = isHome || pathname === "/features" || pathname === "/modules";
-  const showReports = isHome || pathname === "/reports";
-  useLayoutEffect(() => { window.scrollTo(0, 0); }, [pathname]);
-  const { appName, branding } = useAppBranding();
+  const normalizedPath =
+    String(pathname || "/").trim().toLowerCase().replace(/\/+$/, "") || "/";
+  const isHome = normalizedPath === "/";
+  const showModules = isHome || normalizedPath === "/features" || normalizedPath === "/modules";
+  const showReports = isHome || normalizedPath === "/reports";
+  const showContact = normalizedPath === "/contact";
+  const { appName, branding, isBrandingLoaded } = useAppBranding();
   const videoRef = useRef(null);
   const [isVideoLoaded, setIsVideoLoaded] = useState(false);
   const localGreeting = useMemo(() => getLocalGreeting(), []);
@@ -114,6 +119,7 @@ function LandingPage() {
   return (
     <main className="landing-page">
       <PublicNavbar />
+      <div className="landing-main-content">
       {/* HERO SECTION WITH VIDEO BACKGROUND */}
       {isHome ? (
         <section className="landing-hero">
@@ -316,6 +322,162 @@ function LandingPage() {
         </div>
       </section>}
 
+      {/* CONTACT PAGE CONTENT */}
+      {showContact && (
+        <>
+          <section
+            className="landing-section landing-contact-section"
+            id="contact-page"
+            aria-labelledby="contact-page-heading"
+          >
+            <div className="landing-section-head">
+              <div className="landing-section-badge">
+                <Mail size={15} aria-hidden="true" />
+                <span>CONTACT &amp; SUPPORT</span>
+              </div>
+              <h1 id="contact-page-heading" className="landing-contact-title">
+                Contact {appName}
+              </h1>
+              <p className="landing-section-subhead">
+                Reach the {branding?.appFullName || appName} support team for clinic onboarding, platform configuration, and portal assistance.
+              </p>
+            </div>
+
+            {hasContactInfo ? (
+              <div className="landing-contact-grid">
+                {supportEmail ? (
+                  <article className="landing-module-card landing-contact-card">
+                    <div className="landing-card-top">
+                      <span className="landing-card-icon">
+                        <Mail size={22} aria-hidden="true" />
+                      </span>
+                      <span className="landing-card-badge">Email</span>
+                    </div>
+                    <h2>Support Email</h2>
+                    <div className="landing-contact-value-wrap">
+                      {emailHref ? (
+                        <a className="landing-contact-value" href={emailHref}>
+                          {supportEmail}
+                        </a>
+                      ) : (
+                        <span className="landing-contact-value">{supportEmail}</span>
+                      )}
+                    </div>
+                    <p>Send support requests, onboarding questions, and account inquiries.</p>
+                  </article>
+                ) : null}
+
+                {supportPhone ? (
+                  <article className="landing-module-card landing-contact-card">
+                    <div className="landing-card-top">
+                      <span className="landing-card-icon">
+                        <Phone size={22} aria-hidden="true" />
+                      </span>
+                      <span className="landing-card-badge">Phone</span>
+                    </div>
+                    <h2>Support Phone</h2>
+                    <div className="landing-contact-value-wrap">
+                      {phoneHref ? (
+                        <a className="landing-contact-value" href={`tel:${phoneHref}`}>
+                          {supportPhone}
+                        </a>
+                      ) : (
+                        <span className="landing-contact-value">{supportPhone}</span>
+                      )}
+                    </div>
+                    <p>Connect directly with the {appName} support desk by telephone.</p>
+                  </article>
+                ) : null}
+
+                {officeAddress ? (
+                  <article className="landing-module-card landing-contact-card">
+                    <div className="landing-card-top">
+                      <span className="landing-card-icon">
+                        <MapPin size={22} aria-hidden="true" />
+                      </span>
+                      <span className="landing-card-badge">Location</span>
+                    </div>
+                    <h2>Office Address</h2>
+                    <div className="landing-contact-value-wrap">
+                      <address className="landing-contact-value">{officeAddress}</address>
+                    </div>
+                    <p>Official office location configured for {appName}.</p>
+                  </article>
+                ) : null}
+              </div>
+            ) : (
+              <div className="landing-contact-empty" role="status">
+                <h2>{isBrandingLoaded ? "Contact Channels" : "Loading Contact Details"}</h2>
+                <p>
+                  {isBrandingLoaded
+                    ? `Public contact details have not been published in ${appName} system settings yet. Use the portal links below to register a clinic or sign in.`
+                    : `Loading published contact details for ${appName}...`}
+                </p>
+              </div>
+            )}
+          </section>
+
+          <section
+            className="landing-insight landing-contact-assistance"
+            aria-labelledby="contact-assistance-heading"
+          >
+            <div className="landing-insight-content">
+              <div className="landing-insight-badge">
+                <Building2 size={16} aria-hidden="true" />
+                <span>{branding?.appTagline || "CARE MANAGEMENT"}</span>
+              </div>
+              <h2 id="contact-assistance-heading">Direct Portal &amp; Clinic Assistance</h2>
+              <p>
+                Choose the workspace you need to register your clinic, review subscription plans,
+                or sign in to staff and patient portals on {appName}.
+              </p>
+              <div className="landing-insight-stats">
+                <div className="insight-stat">
+                  <CheckCircle2 size={18} className="insight-check" aria-hidden="true" />
+                  <span>Guided clinic registration and subscription onboarding</span>
+                </div>
+                <div className="insight-stat">
+                  <CheckCircle2 size={18} className="insight-check" aria-hidden="true" />
+                  <span>Role-based portal access for care teams and patients</span>
+                </div>
+              </div>
+            </div>
+
+            <div className="landing-insight-grid">
+              <Link to="/register/clinic-owner" className="landing-insight-pill landing-contact-action-card">
+                <Building2 size={22} aria-hidden="true" />
+                <div>
+                  <strong>Clinic Registration</strong>
+                  <small>Create an administrator account and set up your clinic</small>
+                </div>
+              </Link>
+              <Link to="/login" className="landing-insight-pill landing-contact-action-card">
+                <ShieldCheck size={22} aria-hidden="true" />
+                <div>
+                  <strong>Staff Portal</strong>
+                  <small>Sign in for admins, doctors, nurses, lab, and pharmacy</small>
+                </div>
+              </Link>
+              <Link to="/login/patient" className="landing-insight-pill landing-contact-action-card">
+                <UserCheck size={22} aria-hidden="true" />
+                <div>
+                  <strong>Patient Access</strong>
+                  <small>Access appointments, prescriptions, lab reports, and bills</small>
+                </div>
+              </Link>
+              <Link to="/plans" className="landing-insight-pill landing-contact-action-card">
+                <CreditCard size={22} aria-hidden="true" />
+                <div>
+                  <strong>Pricing &amp; Plans</strong>
+                  <small>Compare subscription tiers and clinical module options</small>
+                </div>
+              </Link>
+            </div>
+          </section>
+        </>
+      )}
+      </div>
+
       {/* REFINED SYSTEM FOOTER */}
       <footer className="landing-footer" id="contact-section">
         <div className="landing-footer-inner">
@@ -342,13 +504,13 @@ function LandingPage() {
                     const label = moduleFooterLabels[normalizedTopic] || topic;
                     return (
                       <li key={topic}>
-                        <a href={target}>{label}</a>
+                        <Link to={target}>{label}</Link>
                       </li>
                     );
                   })}
                 </ul>
               ) : (
-                <a className="landing-footer-single-link" href="/modules">{footerHeadingText}</a>
+                <Link className="landing-footer-single-link" to="/modules">{footerHeadingText}</Link>
               )}
             </nav>
 
